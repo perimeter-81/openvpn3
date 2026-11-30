@@ -51,6 +51,8 @@ class ClientConfig : public TunClientFactory
     TunWin::Type tun_type = TunWin::TapWindows6;
     bool allow_local_dns_resolvers = false;
 
+    bool generate_tun_builder_capture_event = false;
+
     Frame::Ptr frame;
     SessionStats::Ptr stats;
 

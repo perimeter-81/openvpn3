@@ -147,6 +147,14 @@ class Client : public TunClient
                         th = tun_setup->establish(*po, Win::module_name(), config->stop, os, NULL);
                     }
 
+#if defined(HAVE_JSON)
+                    if (config->generate_tun_builder_capture_event)
+                    {
+                        // create an event with TunBuilderCapture data as JSON
+                        parent.tun_event(new ClientEvent::InfoJSON("TUN_BUILDER_CAPTURE", po->to_json()));
+                    }
+#endif
+
                     // create ASIO wrapper for HANDLE
                     TAPStream *ts = new TAPStream(io_context, th);
 

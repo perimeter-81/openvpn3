@@ -337,7 +337,8 @@ struct ConfigCommon
 
     // Generate an INFO_JSON/TUN_BUILDER_CAPTURE event
     // with all tun builder properties pushed by server.
-    // Currently only implemented on Linux.
+    // Currently only implemented on Linux and on Windows
+    // with TAP-Windows6 or Wintun (not ovpn-dco-win).
     bool generateTunBuilderCaptureEvent = false;
 };
 
