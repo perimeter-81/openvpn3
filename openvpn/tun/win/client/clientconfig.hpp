@@ -18,6 +18,10 @@
 #include <openvpn/tun/persist/tunpersist.hpp>
 #include <openvpn/tun/win/client/tunsetup.hpp>
 
+#if defined(OPENVPN_WIN_SKIP_ADAPTER_CONFIG) && !defined(HAVE_JSON)
+#error "OPENVPN_WIN_SKIP_ADAPTER_CONFIG requires JSON support (HAVE_JSONCPP) to send the TUN_BUILDER_CAPTURE event"
+#endif
+
 namespace openvpn::TunWin {
 
 // These types manage the underlying TAP driver HANDLE
@@ -122,7 +126,12 @@ class ClientConfig : public TunClientFactory
   private:
     bool tun_builder_capture_event_enabled() const
     {
+#ifdef OPENVPN_WIN_SKIP_ADAPTER_CONFIG
+        // the application configures the adapter from this event, so it is always sent
+        return true;
+#else
         return generate_tun_builder_capture_event;
+#endif
     }
 };
 } // namespace openvpn::TunWin
