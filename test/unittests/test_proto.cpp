@@ -1613,3 +1613,82 @@ TEST(proto, client_proto_check_cc_msg)
     EXPECT_EQ(uf->name, "Invalid chars in control message");
     EXPECT_EQ(uf->reason, "Control channel message with invalid characters not allowed to be send with post_cc_msg");
 }
+
+static ClientProto::Session::Ptr create_client_session(asio::io_context &io_context,
+                                                       Time &time,
+                                                       ClientCreds::Ptr creds,
+                                                       ClientProto::NotifyCallback *notify_callback)
+{
+    ClientRandomAPI::Ptr rng_cli(new ClientRandomAPI());
+    Frame::Ptr frame(new Frame(Frame::Context(128, 378, 128, 0, 16, 0)));
+    ClientProto::Session::Config clisessconf{};
+    clisessconf.proto_context_config = create_client_proto_context(create_client_ssl_config(frame, rng_cli),
+                                                                   frame,
+                                                                   rng_cli,
+                                                                   new MySessionStats,
+                                                                   time);
+    clisessconf.cli_events = new EventQueueVector{};
+    clisessconf.creds = std::move(creds);
+    return new ClientProto::Session{io_context, clisessconf, notify_callback};
+}
+
+// Session derives privately from ProtoContextCallbackInterface, the cast reaches
+// the callback that the protocol calls on every TLS handshake
+static void session_client_auth(ClientProto::Session &session, Buffer &buf)
+{
+    ((ProtoContextCallbackInterface &)session).client_auth(buf);
+}
+
+TEST(proto, client_auth_dynamic_password)
+{
+    asio::io_context io_context;
+    Time time;
+    MockCallback mockCB;
+    int calls = 0;
+    ClientCreds::Ptr creds(new ClientCreds());
+    creds->set_username("user");
+    creds->set_dynamic_password_provider([&calls](std::string &pw, std::string &)
+                                         {
+                                             pw = "proof-" + std::to_string(++calls);
+                                             return true; });
+    auto clisession = create_client_session(io_context, time, creds, &mockCB);
+
+    for (int i = 1; i <= 2; ++i)
+    {
+        BufferAllocated buf(256, 0);
+        session_client_auth(*clisession, buf);
+        EXPECT_EQ(ProtoContext::read_auth_string<std::string>(buf), "user");
+        EXPECT_EQ(ProtoContext::read_auth_string<std::string>(buf), "proof-" + std::to_string(i));
+        EXPECT_TRUE(buf.empty());
+    }
+    EXPECT_EQ(calls, 2);
+    EXPECT_FALSE(creds->password_defined());
+    EXPECT_EQ(clisession->fatal(), Error::UNDEF);
+}
+
+TEST(proto, client_auth_dynamic_password_unavailable)
+{
+    asio::io_context io_context;
+    Time time;
+    MockCallback mockCB;
+    ClientCreds::Ptr creds(new ClientCreds());
+    creds->set_username("user");
+    creds->set_dynamic_password_provider([](std::string &, std::string &error)
+                                         { error = "token expired"; return false; });
+    auto clisession = create_client_session(io_context, time, creds, &mockCB);
+
+    BufferAllocated buf(256, 0);
+    try
+    {
+        session_client_auth(*clisession, buf);
+        FAIL() << "client_auth() did not throw";
+    }
+    catch (const ErrorCode &e)
+    {
+        EXPECT_EQ(e.code(), Error::NEED_CREDS);
+        EXPECT_TRUE(e.fatal());
+    }
+    EXPECT_TRUE(buf.empty());
+    EXPECT_EQ(clisession->fatal(), Error::NEED_CREDS);
+    EXPECT_EQ(clisession->fatal_reason(), "dynamic password unavailable: token expired");
+}

@@ -48,6 +48,7 @@
 %rename(ClientAPI_ExternalPKICertRequest) ExternalPKICertRequest;
 %rename(ClientAPI_ExternalPKISignRequest) ExternalPKISignRequest;
 %rename(ClientAPI_RemoteOverride) RemoteOverride;
+%rename(ClientAPI_DynamicPasswordRequest) DynamicPasswordRequest;
 
 // declare vectors
 namespace std {
