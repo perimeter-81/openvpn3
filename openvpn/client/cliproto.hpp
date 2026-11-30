@@ -1247,6 +1247,20 @@ class Session : ProtoContextCallbackInterface,
         if (creds && !proto_context.conf().relay_mode)
         {
             OPENVPN_LOG("Creds: " << creds->auth_info());
+            if (creds->dynamic_password_enabled())
+            {
+                std::string password;
+                if (!creds->fetch_dynamic_password(password))
+                {
+                    fatal_ = Error::NEED_CREDS;
+                    fatal_reason_ = "dynamic password unavailable";
+                    throw ErrorCode(Error::NEED_CREDS, true, fatal_reason_);
+                }
+                proto_context.write_auth_string(creds->get_username(), buf);
+                proto_context.write_auth_string(password, buf);
+                std::fill(password.begin(), password.end(), '\0');
+                return;
+            }
             if (!creds->session_id_defined() && creds->password_needed() && !creds->password_defined())
             {
                 throw ErrorCode(Error::NEED_CREDS, true, "missing password");

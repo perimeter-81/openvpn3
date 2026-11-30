@@ -18,6 +18,7 @@
 #ifndef OPENVPN_CLIENT_CLICREDS_H
 #define OPENVPN_CLIENT_CLICREDS_H
 
+#include <functional>
 #include <string>
 
 #include <openvpn/common/exception.hpp>
@@ -32,7 +33,53 @@ class ClientCreds : public RC<thread_unsafe_refcount>
   public:
     typedef RCPtr<ClientCreds> Ptr;
 
+    // Returns true and fills password with a fresh, single-use value.
+    // attempt is a 1-based counter of authentications in this session.
+    using DynamicPasswordProvider = std::function<bool(int attempt, std::string &password)>;
+
     ClientCreds() = default;
+
+    // When set, the password is fetched from the provider on every
+    // authentication (initial and renegotiation) and is never cached.
+    // Server-pushed auth-tokens are ignored in this mode.
+    void set_dynamic_password_provider(DynamicPasswordProvider provider)
+    {
+        dynamic_password_provider = std::move(provider);
+        dynamic_password_attempt = 0;
+        password.clear();
+        session_id.clear();
+        session_id_username.clear();
+    }
+
+    bool dynamic_password_enabled() const
+    {
+        return static_cast<bool>(dynamic_password_provider);
+    }
+
+    // Never falls back to a cached value; returns false on any failure.
+    bool fetch_dynamic_password(std::string &out)
+    {
+        out.clear();
+        if (!dynamic_password_provider)
+        {
+            return false;
+        }
+        ++dynamic_password_attempt;
+        try
+        {
+            if (!dynamic_password_provider(dynamic_password_attempt, out))
+            {
+                out.clear();
+                return false;
+            }
+        }
+        catch (...)
+        {
+            out.clear();
+            return false;
+        }
+        return !out.empty();
+    }
 
     void set_username(const std::string &username_arg)
     {
@@ -75,6 +122,11 @@ class ClientCreds : public RC<thread_unsafe_refcount>
 
     void set_session_id(const std::string &user, const std::string &sess_id)
     {
+        if (dynamic_password_provider)
+        {
+            OPENVPN_LOG("Dynamic password mode: ignoring server auth-token");
+            return;
+        }
         if (dynamic_challenge)
         {
             session_id_username = dynamic_challenge->get_username();
@@ -162,7 +214,11 @@ class ClientCreds : public RC<thread_unsafe_refcount>
     void purge_user_pass()
     {
         OPENVPN_LOG("Clearing credentials");
-        username.clear();
+        // the dynamic password is never cached, so the username is kept for the next authentication
+        if (!dynamic_password_provider)
+        {
+            username.clear();
+        }
         password.clear();
     }
 
@@ -192,7 +248,11 @@ class ClientCreds : public RC<thread_unsafe_refcount>
     std::string auth_info() const
     {
         std::string ret;
-        if (dynamic_challenge)
+        if (dynamic_password_provider)
+        {
+            ret = "DynamicPassword";
+        }
+        else if (dynamic_challenge)
         {
             ret = "DynamicChallenge";
         }
@@ -254,6 +314,9 @@ class ClientCreds : public RC<thread_unsafe_refcount>
 
     // Info describing a dynamic challenge
     ChallengeResponse::Ptr dynamic_challenge;
+
+    DynamicPasswordProvider dynamic_password_provider;
+    int dynamic_password_attempt = 0;
 };
 
 } // namespace openvpn

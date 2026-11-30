@@ -1006,6 +1006,18 @@ OPENVPN_CLIENT_EXPORT void OpenVPNClient::connect_setup(Status &status, bool &se
     ClientOptions::Ptr client_options = new ClientOptions(state->options, cc);
 
     // configure creds in options
+    if (dynamic_password_enabled())
+    {
+        if (!state->creds)
+        {
+            state->creds.reset(new ClientCreds());
+        }
+        state->creds->set_dynamic_password_provider(
+            [this](int attempt, std::string &password)
+            {
+                return get_dynamic_password(attempt, password);
+            });
+    }
     client_options->submit_creds(state->creds);
 
     // instantiate top-level client session
@@ -1152,6 +1164,16 @@ OPENVPN_CLIENT_EXPORT bool OpenVPNClient::remote_override_enabled()
 
 OPENVPN_CLIENT_EXPORT void OpenVPNClient::remote_override(RemoteOverride &)
 {
+}
+
+OPENVPN_CLIENT_EXPORT bool OpenVPNClient::dynamic_password_enabled()
+{
+    return false;
+}
+
+OPENVPN_CLIENT_EXPORT bool OpenVPNClient::get_dynamic_password(int, std::string &)
+{
+    return false;
 }
 
 OPENVPN_CLIENT_EXPORT int OpenVPNClient::stats_n()

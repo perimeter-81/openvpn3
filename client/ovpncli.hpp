@@ -737,6 +737,15 @@ class OpenVPNClient : public TunBuilderBase,             // expose tun builder v
     virtual bool remote_override_enabled();
     virtual void remote_override(RemoteOverride &);
 
+    // Dynamic password callbacks (disabled by default).
+    // When enabled, get_dynamic_password() is called on every authentication,
+    // including TLS renegotiations, and the value is never cached or replaced by
+    // a server-pushed auth-token. Returning false or an empty password stops the
+    // session with a NEED_CREDS error. attempt is 1-based.
+    // Will be called from the thread executing connect().
+    virtual bool dynamic_password_enabled();
+    virtual bool get_dynamic_password(int attempt, std::string &password);
+
     // Periodic convenience clock tick, controlled by Config::clockTickMS
     virtual void clock_tick();
 
