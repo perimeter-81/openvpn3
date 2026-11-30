@@ -338,6 +338,7 @@ struct ConfigCommon
     // Generate an INFO_JSON/TUN_BUILDER_CAPTURE event
     // with all tun builder properties pushed by server.
     // Currently only implemented on Linux and on Windows (not ovpn-dco-win).
+    // Always generated with OPENVPN_WIN_SKIP_ADAPTER_CONFIG.
     bool generateTunBuilderCaptureEvent = false;
 };
 

@@ -447,6 +447,34 @@ class Setup : public SetupBase
         const TunBuilderCapture::RouteAddress *local4 = pull.vpn_ipv4();
         const TunBuilderCapture::RouteAddress *local6 = pull.vpn_ipv6();
 
+#ifdef OPENVPN_WIN_SKIP_ADAPTER_CONFIG
+        // The application configures the adapter from the TUN_BUILDER_CAPTURE event. Only the
+        // TAP driver is set up here, because it frames packets for the VPN address.
+        if (tun_type_ == OvpnDco)
+            throw ErrorCode(Error::TUN_SETUP_FAILED, true, "OPENVPN_WIN_SKIP_ADAPTER_CONFIG is not supported with ovpn-dco-win");
+        if (!l2_post && tun_type_ == TapWindows6)
+        {
+            Util::tap_set_media_status(th, true);
+            if (local4)
+            {
+                const IP::Addr localaddr = IP::Addr::from_string(local4->address);
+                if (local4->net30)
+                {
+                    const IP::Addr remoteaddr = IP::Addr::from_string(local4->gateway);
+                    Util::tap_configure_topology_net30(th, localaddr, remoteaddr);
+                }
+                else
+                {
+                    Util::tap_configure_topology_subnet(th, localaddr, local4->prefix_length);
+                }
+            }
+        }
+        os << "Adapter configuration skipped (OPENVPN_WIN_SKIP_ADAPTER_CONFIG): address, MTU, routes, DNS, "
+              "NRPT and WFP are left to the application"
+           << std::endl;
+        return;
+#endif
+
         if (!l2_post)
         {
             // set TAP media status to CONNECTED

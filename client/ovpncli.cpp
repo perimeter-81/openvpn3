@@ -1004,6 +1004,15 @@ OPENVPN_CLIENT_EXPORT void OpenVPNClient::connect_setup(Status &status, bool &se
     }
 #endif
 
+#if defined(OPENVPN_WIN_SKIP_ADAPTER_CONFIG) && defined(ENABLE_OVPNDCOWIN)
+    if (state->clientconf.dco)
+    {
+        status.error = true;
+        status.message = "OPENVPN_WIN_SKIP_ADAPTER_CONFIG is not supported with ovpn-dco-win, set dco=false";
+        return;
+    }
+#endif
+
     // build client options object
     ClientOptions::Ptr client_options = new ClientOptions(state->options, cc);
 
