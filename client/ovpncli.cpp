@@ -1006,6 +1006,46 @@ OPENVPN_CLIENT_EXPORT void OpenVPNClient::connect_setup(Status &status, bool &se
     ClientOptions::Ptr client_options = new ClientOptions(state->options, cc);
 
     // configure creds in options
+    if (dynamic_password_enabled())
+    {
+        // autologin profiles (no auth-user-pass, embedded password) never ask for a password
+        if (!client_options->need_creds())
+        {
+            status.error = true;
+            status.message = "Dynamic password requires auth-user-pass in the profile, without an embedded password";
+            return;
+        }
+        // the challenge response would be dropped in favor of the dynamic password
+        if (state->options.exists("static-challenge")
+            || (state->creds && state->creds->challenge_response_defined()))
+        {
+            status.error = true;
+            status.message = "Dynamic password is not supported with static or dynamic challenge/response";
+            return;
+        }
+        if (!state->creds)
+        {
+            state->creds.reset(new ClientCreds());
+        }
+        state->creds->set_dynamic_password_provider(
+            [this](int attempt, std::string &password, std::string &error)
+            {
+                DynamicPasswordRequest req(attempt);
+                get_dynamic_password(req);
+                if (req.error())
+                {
+                    error = req.error_text().empty() ? "application reported an error"
+                                                     : Unicode::utf8_printable<std::string>(req.error_text(), 256);
+                    return false;
+                }
+                password = req.password();
+                return true;
+            });
+    }
+    else if (state->creds)
+    {
+        state->creds->clear_dynamic_password_provider();
+    }
     client_options->submit_creds(state->creds);
 
     // instantiate top-level client session
@@ -1152,6 +1192,16 @@ OPENVPN_CLIENT_EXPORT bool OpenVPNClient::remote_override_enabled()
 
 OPENVPN_CLIENT_EXPORT void OpenVPNClient::remote_override(RemoteOverride &)
 {
+}
+
+OPENVPN_CLIENT_EXPORT bool OpenVPNClient::dynamic_password_enabled()
+{
+    return false;
+}
+
+OPENVPN_CLIENT_EXPORT void OpenVPNClient::get_dynamic_password(DynamicPasswordRequest &req)
+{
+    req.set_error("get_dynamic_password() is not implemented");
 }
 
 OPENVPN_CLIENT_EXPORT int OpenVPNClient::stats_n()

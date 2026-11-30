@@ -1211,6 +1211,11 @@ class ClientOptions : public RC<thread_unsafe_refcount>
         }
     }
 
+    bool dynamic_password_enabled() const
+    {
+        return creds && creds->dynamic_password_enabled();
+    }
+
     bool server_poll_timeout_enabled() const
     {
         return !http_proxy_options;

@@ -628,8 +628,18 @@ class ClientConnect : ClientProto::NotifyCallback,
     {
         if (ChallengeResponse::is_dynamic(reason)) // dynamic challenge/response?
         {
-            ClientEvent::Base::Ptr ev = new ClientEvent::DynamicChallenge(reason);
-            client_options->events().add_event(std::move(ev));
+            // a CRV1 answer cannot be sent in dynamic password mode, so fail instead of asking for one
+            if (client_options->dynamic_password_enabled())
+            {
+                ClientEvent::Base::Ptr ev = new ClientEvent::AuthFailed("dynamic challenge is not supported with a dynamic password");
+                client_options->events().add_event(std::move(ev));
+                client_options->stats().error(error_code);
+            }
+            else
+            {
+                ClientEvent::Base::Ptr ev = new ClientEvent::DynamicChallenge(reason);
+                client_options->events().add_event(std::move(ev));
+            }
             stop();
         }
         else
