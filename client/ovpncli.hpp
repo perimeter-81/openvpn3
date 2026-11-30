@@ -337,7 +337,7 @@ struct ConfigCommon
 
     // Generate an INFO_JSON/TUN_BUILDER_CAPTURE event
     // with all tun builder properties pushed by server.
-    // Currently only implemented on Linux.
+    // Currently only implemented on Linux and on Windows (not ovpn-dco-win).
     bool generateTunBuilderCaptureEvent = false;
 };
 
@@ -421,6 +421,7 @@ struct ConnectionInfo
     std::string gw6;
     std::string clientIp;
     std::string tunName;
+    long long vpnInterfaceIndex = -1; // OS index of the VPN adapter, -1 if unknown
 };
 
 // returned by some methods as a status/error indication

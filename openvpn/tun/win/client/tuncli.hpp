@@ -113,6 +113,7 @@ class Client : public TunClient
                 {
                     state = tun_persist->state().state;
                     OPENVPN_LOG("TunPersist: reused tun context");
+                    config->send_tun_builder_capture_event(parent, server_addr, opt);
                 }
                 else
                 {
@@ -146,6 +147,8 @@ class Client : public TunClient
                                                 { OPENVPN_LOG_STRING(os.str()); });
                         th = tun_setup->establish(*po, Win::module_name(), config->stop, os, NULL);
                     }
+
+                    config->send_tun_builder_capture_event(parent, *po);
 
                     // create ASIO wrapper for HANDLE
                     TAPStream *ts = new TAPStream(io_context, th);
