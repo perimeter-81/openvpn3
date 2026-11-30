@@ -236,6 +236,8 @@ class MyClientEvents : public ClientEvent::Queue
                 ci.gw6 = c->vpn_gw6;
                 ci.clientIp = c->client_ip;
                 ci.tunName = c->tun_name;
+                if (c->vpn_interface_index != INVALID_ADAPTER_INDEX)
+                    ci.vpnInterfaceIndex = c->vpn_interface_index;
                 ci.defined = true;
                 ci.vpnMtu = c->vpn_mtu;
                 return;
