@@ -337,7 +337,8 @@ struct ConfigCommon
 
     // Generate an INFO_JSON/TUN_BUILDER_CAPTURE event
     // with all tun builder properties pushed by server.
-    // Currently only implemented on Linux.
+    // Currently only implemented on Linux and on Windows (not ovpn-dco-win).
+    // Always generated with OPENVPN_WIN_SKIP_ADAPTER_CONFIG.
     bool generateTunBuilderCaptureEvent = false;
 };
 
@@ -421,6 +422,7 @@ struct ConnectionInfo
     std::string gw6;
     std::string clientIp;
     std::string tunName;
+    long long vpnInterfaceIndex = -1; // OS index of the VPN adapter, -1 if unknown
 };
 
 // returned by some methods as a status/error indication
@@ -539,6 +541,53 @@ struct RemoteOverride
     std::string port;
     std::string proto;
     std::string error; // if non-empty, indicates an error
+};
+
+// used to request a password in dynamic password mode
+class DynamicPasswordRequest
+{
+  public:
+    explicit DynamicPasswordRequest(int attempt = 0)
+        : attempt_(attempt)
+    {
+    }
+
+    int attempt() const
+    {
+        return attempt_;
+    }
+
+    void set_password(const std::string &pw)
+    {
+        password_ = pw;
+    }
+
+    void set_error(const std::string &text)
+    {
+        error_ = true;
+        error_text_ = text;
+    }
+
+    const std::string &password() const
+    {
+        return password_;
+    }
+
+    bool error() const
+    {
+        return error_;
+    }
+
+    const std::string &error_text() const
+    {
+        return error_text_;
+    }
+
+  private:
+    int attempt_;
+    std::string password_;
+    bool error_ = false;
+    std::string error_text_;
 };
 
 namespace Private {
@@ -736,6 +785,10 @@ class OpenVPNClient : public TunBuilderBase,             // expose tun builder v
     // Remote override callback (disabled by default).
     virtual bool remote_override_enabled();
     virtual void remote_override(RemoteOverride &);
+
+    // Dynamic password callback (disabled by default).
+    virtual bool dynamic_password_enabled();
+    virtual void get_dynamic_password(DynamicPasswordRequest &);
 
     // Periodic convenience clock tick, controlled by Config::clockTickMS
     virtual void clock_tick();
