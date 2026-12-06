@@ -496,6 +496,7 @@ class ClientOptions : public RC<thread_unsafe_refcount>
                 tunconf->stop = config.stop;
                 tunconf->tun_type = config.clientconf.wintun ? TunWin::Wintun : TunWin::TapWindows6;
                 tunconf->allow_local_dns_resolvers = allow;
+                tunconf->generate_tun_builder_capture_event = config.clientconf.generateTunBuilderCaptureEvent;
                 if (config.clientconf.tunPersist)
                 {
                     tunconf->tun_persist.reset(new TunWin::TunPersist(true, TunWrapObjRetain::NO_RETAIN, nullptr));
@@ -1209,6 +1210,11 @@ class ClientOptions : public RC<thread_unsafe_refcount>
             }
             creds = creds_arg;
         }
+    }
+
+    bool dynamic_password_enabled() const
+    {
+        return creds && creds->dynamic_password_enabled();
     }
 
     bool server_poll_timeout_enabled() const

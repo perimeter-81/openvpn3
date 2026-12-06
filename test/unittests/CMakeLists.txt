@@ -87,6 +87,7 @@ add_executable(coreUnitTests
         test_validatecreds.cpp
         test_weak.cpp
         test_cliopt.cpp
+        test_dynamic_password.cpp
         test_buffer.cpp
         test_proto.cpp
 )
@@ -146,7 +147,7 @@ if (UNIX)
 endif ()
 
 if (WIN32)
-    target_sources(coreUnitTests PRIVATE test_iphelper.cpp test_wstring.cpp)
+    target_sources(coreUnitTests PRIVATE test_iphelper.cpp test_tun_win.cpp test_wstring.cpp)
 endif ()
 
 add_core_dependencies(coreUnitTests)

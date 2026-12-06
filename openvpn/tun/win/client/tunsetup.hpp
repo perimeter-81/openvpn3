@@ -427,6 +427,26 @@ class Setup : public SetupBase
         }
     }
 
+    // Set TAP media status to CONNECTED and tell the TAP driver the VPN address and topology
+    void tap_driver_config(HANDLE th, const TunBuilderCapture::RouteAddress *local4)
+    {
+        if (tun_type_ == TapWindows6)
+            Util::tap_set_media_status(th, true);
+
+        if (local4)
+        {
+            const IP::Addr localaddr = IP::Addr::from_string(local4->address);
+            const IP::Addr remoteaddr = IP::Addr::from_string(local4->gateway);
+            if (tun_type_ == TapWindows6)
+            {
+                if (local4->net30)
+                    Util::tap_configure_topology_net30(th, localaddr, remoteaddr);
+                else
+                    Util::tap_configure_topology_subnet(th, localaddr, local4->prefix_length);
+            }
+        }
+    }
+
     // Configure TAP adapter on Vista and higher
     void adapter_config(HANDLE th,
                         const std::wstring &openvpn_app_path,
@@ -447,11 +467,23 @@ class Setup : public SetupBase
         const TunBuilderCapture::RouteAddress *local4 = pull.vpn_ipv4();
         const TunBuilderCapture::RouteAddress *local6 = pull.vpn_ipv6();
 
+#ifdef OPENVPN_WIN_SKIP_ADAPTER_CONFIG
+        // The application configures the adapter from the TUN_BUILDER_CAPTURE event. Only the
+        // TAP driver is set up here, because it frames packets for the VPN address.
+        if (tun_type_ == OvpnDco)
+            throw ErrorCode(Error::TUN_SETUP_FAILED, true, "OPENVPN_WIN_SKIP_ADAPTER_CONFIG is not supported with ovpn-dco-win");
+        if (!l2_post)
+            tap_driver_config(th, local4);
+        os << "Adapter configuration skipped (OPENVPN_WIN_SKIP_ADAPTER_CONFIG): address, MTU, routes, DNS, "
+              "NRPT and WFP are left to the application"
+           << std::endl;
+        return;
+#endif
+
         if (!l2_post)
         {
-            // set TAP media status to CONNECTED
-            if (tun_type_ == TapWindows6)
-                Util::tap_set_media_status(th, true);
+            // set TAP media status to CONNECTED and configure topology
+            tap_driver_config(th, local4);
 
             // try to delete any stale routes on interface left over from previous session
             create.add(new Util::ActionDeleteAllRoutesOnInterface(tap.index));
@@ -480,15 +512,6 @@ class Setup : public SetupBase
 
                 const std::string metric = route_metric_opt(pull, *local4, MT_IFACE);
                 const std::string netmask = IPv4::Addr::netmask_from_prefix_len(local4->prefix_length).to_string();
-                const IP::Addr localaddr = IP::Addr::from_string(local4->address);
-                const IP::Addr remoteaddr = IP::Addr::from_string(local4->gateway);
-                if (tun_type_ == TapWindows6)
-                {
-                    if (local4->net30)
-                        Util::tap_configure_topology_net30(th, localaddr, remoteaddr);
-                    else
-                        Util::tap_configure_topology_subnet(th, localaddr, local4->prefix_length);
-                }
                 create.add(new WinCmd("netsh interface ip set address " + tap_index_name + " static " + local4->address + ' ' + netmask + " gateway=" + local4->gateway + metric + " store=active"));
                 destroy.add(new WinCmd("netsh interface ip delete address " + tap_index_name + ' ' + local4->address + " gateway=all store=active"));
 
