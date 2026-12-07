@@ -68,6 +68,7 @@ const ClientEvent::InfoJSON *capture_event(const EventParent &parent)
 
 } // namespace
 
+#ifndef OPENVPN_WIN_SKIP_ADAPTER_CONFIG
 TEST(TunWin, CaptureEventDisabledByDefault)
 {
     TunWin::ClientConfig::Ptr config = TunWin::ClientConfig::new_obj();
@@ -76,6 +77,15 @@ TEST(TunWin, CaptureEventDisabledByDefault)
     config->send_tun_builder_capture_event(parent, IP::Addr::from_string("192.0.2.1"), pushed);
     EXPECT_TRUE(parent.events.empty());
 }
+#else
+TEST(TunWin, CaptureEventAlwaysSentWhenAdapterConfigSkipped)
+{
+    TunWin::ClientConfig::Ptr config = TunWin::ClientConfig::new_obj();
+    EventParent parent;
+    config->send_tun_builder_capture_event(parent, TunBuilderCapture());
+    EXPECT_NE(capture_event(parent), nullptr);
+}
+#endif
 
 TEST(TunWin, CaptureEventSent)
 {
