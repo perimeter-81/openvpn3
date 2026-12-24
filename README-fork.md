@@ -15,7 +15,7 @@ files are listed below, so the source of everything we ship stays public.
 | `chkp/<version>`                   | Upstream tag `release/<version>` plus the changes listed below  |
 | `feature/<name>`, `fix/<name>`     | Work in progress, merged into a `chkp/<version>` branch by pull request |
 
-`chkp/3.11.8` is based on upstream tag `release/3.11.8`.
+`chkp/3.11.9` is based on upstream tag `release/3.11.9`.
 
 ## Tags
 
@@ -114,6 +114,18 @@ the option too. Without the define the behavior is unchanged.
 
 Files: `client/ovpncli.hpp`, `client/ovpncli.cpp`, `openvpn/tun/win/client/clientconfig.hpp`,
 `openvpn/tun/win/client/tunsetup.hpp`.
+
+### 4. Key agreement in the TLS handshake log (upstream backport)
+
+Upstream commit `4bc3dd2633`, cherry-picked from upstream `master` because no
+release contains it yet. With OpenSSL 3.0 or newer, the handshake log line
+names the negotiated group, for example
+`TLS Handshake: ..., key-agreement: X25519MLKEM768`, so it shows whether a
+post-quantum group was used. The line now starts with `TLS Handshake:` instead
+of `SSL Handshake:`. Drop this commit once an upstream release includes it.
+
+Files: `openvpn/openssl/compat.hpp`, `openvpn/openssl/ssl/sslctx.hpp`,
+`openvpn/ssl/proto.hpp`.
 
 ## Tests
 
