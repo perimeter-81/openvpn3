@@ -18,6 +18,10 @@
 #include <openvpn/tun/persist/tunpersist.hpp>
 #include <openvpn/tun/win/client/tunsetup.hpp>
 
+#if defined(OPENVPN_WIN_SKIP_ADAPTER_CONFIG) && !defined(HAVE_JSON)
+#error "OPENVPN_WIN_SKIP_ADAPTER_CONFIG requires JSON support (HAVE_JSONCPP) to send the TUN_BUILDER_CAPTURE event"
+#endif
+
 namespace openvpn::TunWin {
 
 // These types manage the underlying TAP driver HANDLE
@@ -51,6 +55,8 @@ class ClientConfig : public TunClientFactory
     TunWin::Type tun_type = TunWin::TapWindows6;
     bool allow_local_dns_resolvers = false;
 
+    bool generate_tun_builder_capture_event = false;
+
     Frame::Ptr frame;
     SessionStats::Ptr stats;
 
@@ -66,6 +72,30 @@ class ClientConfig : public TunClientFactory
             return tun_setup_factory->new_setup_obj(io_context, tun_type, allow_local_dns_resolvers);
         else
             return new TunWin::Setup(io_context, tun_type, allow_local_dns_resolvers);
+    }
+
+    void send_tun_builder_capture_event(TunClientParent &parent, const TunBuilderCapture &po) const
+    {
+#if defined(HAVE_JSON)
+        if (tun_builder_capture_event_enabled())
+            parent.tun_event(new ClientEvent::InfoJSON("TUN_BUILDER_CAPTURE", po.to_json()));
+#endif
+    }
+
+    // for a reused persisted adapter: rebuild the settings from the pushed options
+    void send_tun_builder_capture_event(TunClientParent &parent,
+                                        const IP::Addr &server_addr,
+                                        const OptionList &opt) const
+    {
+#if defined(HAVE_JSON)
+        if (tun_builder_capture_event_enabled())
+        {
+            TunBuilderCapture::Ptr po(new TunBuilderCapture());
+            TunProp::State::Ptr state(new TunProp::State());
+            TunProp::configure_builder(po.get(), state.get(), nullptr, server_addr, tun_prop, opt, nullptr, true);
+            send_tun_builder_capture_event(parent, *po);
+        }
+#endif
     }
 
     static Ptr new_obj()
@@ -91,6 +121,17 @@ class ClientConfig : public TunClientFactory
     bool layer_2_supported() const override
     {
         return true;
+    }
+
+  private:
+    bool tun_builder_capture_event_enabled() const
+    {
+#ifdef OPENVPN_WIN_SKIP_ADAPTER_CONFIG
+        // the application configures the adapter from this event, so it is always sent
+        return true;
+#else
+        return generate_tun_builder_capture_event;
+#endif
     }
 };
 } // namespace openvpn::TunWin
