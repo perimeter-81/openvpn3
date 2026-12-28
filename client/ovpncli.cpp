@@ -236,6 +236,8 @@ class MyClientEvents : public ClientEvent::Queue
                 ci.gw6 = c->vpn_gw6;
                 ci.clientIp = c->client_ip;
                 ci.tunName = c->tun_name;
+                if (c->vpn_interface_index != INVALID_ADAPTER_INDEX)
+                    ci.vpnInterfaceIndex = c->vpn_interface_index;
                 ci.defined = true;
                 ci.vpnMtu = c->vpn_mtu;
                 return;
@@ -999,6 +1001,15 @@ OPENVPN_CLIENT_EXPORT void OpenVPNClient::connect_setup(Status &status, bool &se
                                                                         "Always verified correctly with OpenSSL",
                                                                         false);
         state->events->add_event(std::move(ev));
+    }
+#endif
+
+#if defined(OPENVPN_WIN_SKIP_ADAPTER_CONFIG) && defined(ENABLE_OVPNDCOWIN)
+    if (state->clientconf.dco)
+    {
+        status.error = true;
+        status.message = "OPENVPN_WIN_SKIP_ADAPTER_CONFIG is not supported with ovpn-dco-win, set dco=false";
+        return;
     }
 #endif
 

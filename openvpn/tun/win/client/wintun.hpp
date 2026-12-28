@@ -44,6 +44,7 @@ class WintunClient : public TunClient
                 state = tun_persist->state().state;
                 ring_buffer = tun_persist->state().adapter_state;
                 OPENVPN_LOG("TunPersist: reused tun context");
+                config->send_tun_builder_capture_event(parent, server_addr, opt);
             }
             else
             {
@@ -80,8 +81,12 @@ class WintunClient : public TunClient
                     th = tun_setup->establish(*po, Win::module_name(), config->stop, os, ring_buffer);
                 }
 
+                config->send_tun_builder_capture_event(parent, *po);
+
                 // create ASIO wrapper for HANDLE
                 TAPStream *ts = new TAPStream(io_context, th);
+
+                state->vpn_interface_index = tun_setup->vpn_interface_index();
 
                 // persist tun settings state
                 if (tun_persist->persist_tun_state(ts, {state, ring_buffer}))
@@ -204,6 +209,17 @@ class WintunClient : public TunClient
     int vpn_mtu() const override
     {
         return state->mtu;
+    }
+
+    std::uint32_t vpn_interface_index() const override
+    {
+        if (tun_setup)
+            return tun_setup->vpn_interface_index();
+
+        if (tun_persist && tun_persist->state().state)
+            return tun_persist->state().state->vpn_interface_index;
+
+        return INVALID_ADAPTER_INDEX;
     }
 
   private:
