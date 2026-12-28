@@ -31,7 +31,10 @@
 #include <vector>
 #include <memory>
 #include <algorithm> // for std::min
+#include <atomic>
 #include <cstdint>   // for std::uint...
+#include <optional>
+#include <string_view>
 using namespace std::chrono_literals;
 
 #include <openvpn/io/io.hpp>
@@ -136,6 +139,7 @@ class Session : ProtoContextCallbackInterface,
         unsigned int tcp_queue_limit = 0;
         bool echo = false;
         bool info = false;
+        bool cr_text_challenges = false;
         bool autologin_sessions = false;
     };
 
@@ -157,6 +161,7 @@ class Session : ProtoContextCallbackInterface,
           cli_events(config.cli_events),
           echo(config.echo),
           info(config.info),
+          cr_text_challenges(config.cr_text_challenges),
           pushed_options_limit(config.pushed_options_limit),
           pushed_options_filter(config.pushed_options_filter),
           inactive_timer(io_context_arg),
@@ -253,6 +258,28 @@ class Session : ProtoContextCallbackInterface,
         set_housekeeping_timer();
     }
 
+    static constexpr std::string_view CR_RESPONSE_PREFIX = "CR_RESPONSE,";
+    static constexpr size_t MAX_CR_TEXT_ANSWER_SIZE =
+        (ProtoContext::MAX_CONTROL_STRING_SIZE - CR_RESPONSE_PREFIX.size()) / 4 * 3;
+
+    // Called on the connection I/O thread. A rejection is not a connection failure.
+    const char *post_cr_text_response(const std::string &id, const std::string &answer)
+    {
+        if (halt || !pending_cr_text || pending_cr_text->id != id)
+            return "STALE_CHALLENGE";
+        if (answer.size() > MAX_CR_TEXT_ANSWER_SIZE)
+            return "ANSWER_TOO_LARGE";
+
+        const auto context_id = pending_cr_text->context_id;
+        pending_cr_text.reset();
+        proto_context.update_now();
+        if (!proto_context.write_control_reply(context_id, std::string(CR_RESPONSE_PREFIX) + base64->encode(answer)))
+            return "CONTEXT_RETIRED";
+        proto_context.flush(true);
+        set_housekeeping_timer();
+        return nullptr;
+    }
+
     void post_app_control_message(const std::string proto, const std::string message)
     {
         if (!proto_context.conf().app_control_config.supports_protocol(proto))
@@ -271,6 +298,7 @@ class Session : ProtoContextCallbackInterface,
         if (!halt)
         {
             halt = true;
+            pending_cr_text.reset();
             housekeeping_timer.cancel();
             push_request_timer.cancel();
 
@@ -861,7 +889,7 @@ class Session : ProtoContextCallbackInterface,
             throw relay_event();
     }
 
-    void recv_info(const std::string &msg, bool info_pre)
+    void recv_info(const std::string &msg, bool info_pre, unsigned int context_id)
     {
         // Buffer INFO messages received near Connected event to fire
         // one second after Connected event, to reduce the chance of
@@ -886,9 +914,27 @@ class Session : ProtoContextCallbackInterface,
         }
         else
         {
-            if ((string::starts_with(info_msg, "WEB_AUTH:") || string::starts_with(info_msg, "CR_TEXT:")) && creds)
+            const bool cr_text = string::starts_with(info_msg, "CR_TEXT:");
+            if (cr_text_challenges && cr_text
+                && info_msg.find(':', sizeof("CR_TEXT:") - 1) == std::string::npos)
+            {
+                OPENVPN_LOG("Ignoring malformed CR_TEXT challenge");
+                return;
+            }
+            if ((string::starts_with(info_msg, "WEB_AUTH:") || cr_text) && creds)
             {
                 creds->set_need_user_interaction();
+            }
+
+            if (cr_text_challenges && cr_text)
+            {
+                // IDs must not be reused when ClientConnect replaces this Session.
+                static std::atomic<std::uint64_t> next_id{1};
+                auto id = std::to_string(next_id.fetch_add(1, std::memory_order_relaxed));
+                pending_cr_text = PendingCrText{std::move(id), context_id};
+                cli_events->add_event(new ClientEvent::ReasonBase(
+                    ClientEvent::CR_TEXT_CHALLENGE, pending_cr_text->id + ',' + info_msg));
+                return;
             }
 
             ClientEvent::Info::Ptr ev = new ClientEvent::Info(std::move(info_msg));
@@ -935,6 +981,12 @@ class Session : ProtoContextCallbackInterface,
     // proto base class calls here for app-level control-channel messages received
     void control_recv(BufferPtr &&app_bp) override
     {
+        // Context 0 is never assigned, so a CR_TEXT reply to this message is rejected.
+        control_recv_from_context(std::move(app_bp), 0);
+    }
+
+    void control_recv_from_context(BufferPtr &&app_bp, unsigned int context_id) override
+    {
         const std::string msg = ProtoContext::read_control_string<std::string>(*app_bp);
         if (!Unicode::is_valid_utf8(msg, Unicode::UTF8_NO_CTRL))
         {
@@ -958,11 +1010,11 @@ class Session : ProtoContextCallbackInterface,
         }
         else if (info && string::starts_with(msg, "INFO,"))
         {
-            recv_info(msg, false);
+            recv_info(msg, false, context_id);
         }
         else if (info && string::starts_with(msg, "INFO_PRE,"))
         {
-            recv_info(msg, true);
+            recv_info(msg, true, context_id);
         }
         else if (msg == "AUTH_PENDING" || string::starts_with(msg, "AUTH_PENDING,"))
         {
@@ -1701,6 +1753,14 @@ class Session : ProtoContextCallbackInterface,
 
     bool echo;
     bool info;
+    bool cr_text_challenges;
+
+    struct PendingCrText
+    {
+        std::string id;
+        unsigned int context_id;
+    };
+    std::optional<PendingCrText> pending_cr_text;
 
     Error::Type fatal_ = Error::UNDEF;
     std::string fatal_reason_;

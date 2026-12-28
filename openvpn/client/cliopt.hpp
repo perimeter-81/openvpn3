@@ -131,6 +131,7 @@ struct ClientConfigParsed : public ClientAPI::ConfigCommon
     }
 
     IP::Addr::Version proto_version_override = IP::Addr::Version::UNSPEC;
+    bool cr_text_challenges = false;
 
     Protocol proto_override;
 
@@ -1171,6 +1172,7 @@ class ClientOptions : public RC<thread_unsafe_refcount>
         cli_config->tcp_queue_limit = tcp_queue_limit;
         cli_config->echo = clientconf.echo;
         cli_config->info = clientconf.info;
+        cli_config->cr_text_challenges = clientconf.cr_text_challenges;
         cli_config->autologin_sessions = autologin_sessions;
 
         // if the previous client instance had session-id, it must be used by the new instance too

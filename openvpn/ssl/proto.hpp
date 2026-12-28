@@ -164,6 +164,15 @@ class ProtoContextCallbackInterface
      */
     virtual void control_recv(BufferPtr &&app_bp) = 0;
 
+    /*
+     * Like control_recv(), but also identifies the TLS context that received
+     * the message, for use with ProtoContext::write_control_reply().
+     */
+    virtual void control_recv_from_context(BufferPtr &&app_bp, unsigned int /* context_id */)
+    {
+        control_recv(std::move(app_bp));
+    }
+
     /** Called on client to request username/password credentials.
      * Should be overridden by derived class if credentials are required.
      * username and password should be written into buf with write_auth_string().
@@ -1627,6 +1636,25 @@ class ProtoContext : public logging::LoggingMixin<OPENVPN_DEBUG_PROTO,
         control_send(std::move(bp));
     }
 
+    static constexpr size_t MAX_CONTROL_STRING_SIZE = APP_MSG_MAX - 1;
+
+    bool write_control_reply(unsigned int context_id, const std::string &message)
+    {
+        // A context keeps its identity when promoted from secondary to primary.
+        KeyContext *context = nullptr;
+        if (primary && primary->context_id() == context_id)
+            context = primary.get();
+        else if (secondary && secondary->context_id() == context_id)
+            context = secondary.get();
+        if (!context || context->invalidated() || message.size() > MAX_CONTROL_STRING_SIZE)
+            return false;
+
+        auto bp = BufferAllocatedRc::Create(message.size() + 1, 0);
+        write_control_string(message, *bp);
+        context->app_send(std::move(bp));
+        return true;
+    }
+
   protected:
     // Packet structure for managing network packets, passed as a template
     // parameter to ProtoStackBase
@@ -1847,6 +1875,7 @@ class ProtoContext : public logging::LoggingMixin<OPENVPN_DEBUG_PROTO,
 
             // get key_id from parent
             key_id_ = proto.next_key_id();
+            context_id_ = proto.n_key_ids;
 
             // set initial state
             set_state((proto.is_server() ? S_INITIAL : C_INITIAL) + (initiator ? 0 : 1));
@@ -2098,6 +2127,11 @@ class ProtoContext : public logging::LoggingMixin<OPENVPN_DEBUG_PROTO,
         unsigned int key_id() const
         {
             return key_id_;
+        }
+
+        unsigned int context_id() const
+        {
+            return context_id_;
         }
 
         // indicates that data channel is keyed and ready to encrypt/decrypt packets
@@ -2883,7 +2917,7 @@ class ProtoContext : public logging::LoggingMixin<OPENVPN_DEBUG_PROTO,
                 // but the ACK response is dropped
             case ACTIVE:
                 if (bcc.advance_to_null()) // does composed buffer contain terminating null char?
-                    proto.app_recv(key_id_, bcc.get());
+                    proto.app_recv(context_id_, bcc.get());
                 break;
             }
         }
@@ -3668,6 +3702,7 @@ class ProtoContext : public logging::LoggingMixin<OPENVPN_DEBUG_PROTO,
         ProtoContext &proto; // parent
         int state;
         unsigned int key_id_;
+        unsigned int context_id_;
         unsigned int crypto_flags;
         int remote_peer_id; // -1 to disable
         bool enable_op32;
@@ -4634,9 +4669,9 @@ class ProtoContext : public logging::LoggingMixin<OPENVPN_DEBUG_PROTO,
         proto_callback->control_net_send(net_pkt.buffer());
     }
 
-    void app_recv(const unsigned int key_id, BufferPtr &&to_app_buf)
+    void app_recv(const unsigned int context_id, BufferPtr &&to_app_buf)
     {
-        proto_callback->control_recv(std::move(to_app_buf));
+        proto_callback->control_recv_from_context(std::move(to_app_buf), context_id);
     }
 
     // we're getting a request from peer to renegotiate.

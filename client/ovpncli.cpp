@@ -1317,6 +1317,27 @@ OPENVPN_CLIENT_EXPORT void OpenVPNClient::post_cc_msg(const std::string &msg)
     }
 }
 
+OPENVPN_CLIENT_EXPORT void OpenVPNClient::enable_cr_text_challenges()
+{
+    state->clientconf.cr_text_challenges = true;
+}
+
+OPENVPN_CLIENT_EXPORT bool OpenVPNClient::post_cr_text_response(const std::string &id, const std::string &answer)
+{
+    if (!state->is_foreign_thread_access() || !state->clientconf.cr_text_challenges || !state->clientconf.info
+        || state->io_context()->stopped()
+        || id.empty() || id.size() > 20
+        || id.find_first_not_of("0123456789") != std::string::npos
+        || answer.size() > ClientProto::Session::MAX_CR_TEXT_ANSWER_SIZE)
+        return false;
+
+    auto *session = state->session.get();
+    if (!session)
+        return false;
+    session->thread_safe_post_cr_text_response(id, answer);
+    return true;
+}
+
 OPENVPN_CLIENT_EXPORT void OpenVPNClient::send_app_control_channel_msg(const std::string &protocol, const std::string &msg)
 {
     if (state->is_foreign_thread_access())

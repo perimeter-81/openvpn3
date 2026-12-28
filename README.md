@@ -284,6 +284,25 @@ Finally, in a new worker thread, start the connection:
 Note that `client.connect()` will not return until the session has
 terminated.
 
+#### Challenge-bound CR_TEXT replies (test branch)
+
+Set `Config::info = true`, include `crtext` in `Config::ssoMethods`, and call
+`enable_cr_text_challenges()` before `connect()`. The client delivers the
+challenge immediately as `CR_TEXT_CHALLENGE`, with `Event::info` set to
+`<id>,CR_TEXT:<flags>:<text>`. Split at the first comma and treat the ID as
+opaque. Pass the original ID and the raw answer to `post_cr_text_response()`;
+Core applies OpenVPN's outer Base64 encoding automatically.
+
+Only the latest delivered challenge can be answered, once, on the TLS context
+that delivered it. `post_cr_text_response()` returning `true` means queued,
+not sent or accepted. A queued reply that cannot be sent because its challenge
+was replaced, answered, or received on a retired context produces
+`CR_TEXT_REPLY_REJECTED` with `<id>,<reason>` while the connection is running.
+Discard outstanding work when the connection ends or reconnects.
+
+Do not use `post_cc_msg()` for these answers: it still uses the primary TLS
+context. Without opt-in, the legacy `INFO` and `post_cc_msg()` flow is unchanged.
+
 ### Top Layer
 
 The top layer of the OpenVPN 3 client is implemented in

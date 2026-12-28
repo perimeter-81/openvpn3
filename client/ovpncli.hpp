@@ -687,6 +687,18 @@ class OpenVPNClient : public TunBuilderBase,             // expose tun builder v
     // post control channel message
     void post_cc_msg(const std::string &msg);
 
+    // Opt in before connect(). With Config::info enabled, CR_TEXT is delivered immediately
+    // as CR_TEXT_CHALLENGE, with Event::info "<id>,CR_TEXT:<flags>:<text>".
+    void enable_cr_text_challenges();
+
+    // Queue an answer to a CR_TEXT_CHALLENGE. Pass the original id and the raw answer
+    // (Core applies OpenVPN's Base64 encoding). May be called from another thread
+    // while connect() is running. True means queued, not sent or accepted. False
+    // means the feature is inactive or the ID or answer size is invalid.
+    // A stale or unsendable queued reply emits CR_TEXT_REPLY_REJECTED ("<id>,<reason>")
+    // unless the connection has stopped. DISCONNECTED cancels outstanding challenges.
+    bool post_cr_text_response(const std::string &id, const std::string &answer);
+
     // send custom app control channel message
     void send_app_control_channel_msg(const std::string &protocol, const std::string &msg);
 

@@ -264,6 +264,21 @@ class ClientConnect : ClientProto::NotifyCallback,
 		     self->post_cc_msg(msg); });
     }
 
+    void thread_safe_post_cr_text_response(std::string id, std::string answer)
+    {
+        openvpn_io::post(io_context, [self = Ptr(this), id = std::move(id), answer = std::move(answer)]()
+                         {
+                             OPENVPN_ASYNC_HANDLER;
+                             if (self->halt)
+                                 return; // DISCONNECTED has already cancelled outstanding challenges.
+                             const char *reason = self->client ? self->client->post_cr_text_response(id, answer)
+                                                               : "STALE_CHALLENGE";
+                             if (reason)
+                                 self->client_options->events().add_event(new ClientEvent::ReasonBase(
+                                     ClientEvent::CR_TEXT_REPLY_REJECTED, id + ',' + reason));
+                         });
+    }
+
     void send_app_control_channel_msg(std::string protocol, std::string msg)
     {
         if (!halt && client)

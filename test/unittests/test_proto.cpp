@@ -345,6 +345,8 @@ class TestProto : public ProtoContextCallbackInterface
     /* Callback methods that are not used */
     void active(bool primary) override
     {
+        if (!primary)
+            secondary_active = true;
     }
 
     bool supports_epoch_data() override
@@ -500,6 +502,9 @@ class TestProto : public ProtoContextCallbackInterface
     ProtoContext proto_context;
 
     std::deque<BufferPtr> net_out;
+    bool capture_control = false;
+    bool secondary_active = false;
+    std::vector<std::pair<std::string, unsigned int>> control_messages;
 
     // sizes of the CONTROL_WKC_V1 packets (the tls-crypt-v2 WKc riders)
     // emitted via control_net_send().  Only these are recorded, so the
@@ -549,6 +554,14 @@ class TestProto : public ProtoContextCallbackInterface
             && (net_buf.c_data()[0] >> ProtoContext::OPCODE_SHIFT) == ProtoContext::CONTROL_WKC_V1)
             wkc_pkt_sizes_.push_back(net_buf.size());
         net_out.push_back(BufferAllocatedRc::Create(net_buf, 0));
+    }
+
+    void control_recv_from_context(BufferPtr &&app_bp, unsigned int context_id) override
+    {
+        if (capture_control)
+            control_messages.emplace_back(ProtoContext::read_control_string<std::string>(*app_bp), context_id);
+        else
+            control_recv(std::move(app_bp));
     }
 
     void control_recv(BufferPtr &&app_bp) override
@@ -1419,6 +1432,89 @@ bool data_channel_checks_pass(const data_channel_test &config, TestProto &client
     return !config.verify_data_v1_dropped || data_v1_packet_dropped(server);
 }
 
+void check_control_reply_context(TestProto &client, TestProto &server, Time &time)
+{
+    const auto transfer = [](TestProto &sender, TestProto &receiver)
+    {
+        while (!sender.net_out.empty())
+        {
+            auto packet = std::move(sender.net_out.front());
+            sender.net_out.pop_front();
+            const auto type = receiver.proto_context.packet_type(*packet);
+            if (type.is_control())
+                receiver.proto_context.control_net_recv(type, std::move(packet));
+        }
+        receiver.proto_context.flush(true);
+    };
+    const auto pump_until = [&](auto done)
+    {
+        for (int i = 0; i < 50 && !done(); ++i)
+        {
+            client.do_housekeeping();
+            server.do_housekeeping();
+            transfer(client, server);
+            transfer(server, client);
+            time += Time::Duration::milliseconds(20);
+        }
+        return done();
+    };
+
+    client.capture_control = server.capture_control = true;
+    client.reset();
+    server.reset();
+    client.proto_context.conf().become_primary = Time::Duration::seconds(3);
+    server.proto_context.conf().become_primary = Time::Duration::seconds(3);
+    client.proto_context.start();
+    server.proto_context.start();
+    client.proto_context.flush(true);
+    server.proto_context.flush(true);
+    ASSERT_TRUE(pump_until([&]
+                           { return client.proto_context.data_channel_ready() && server.proto_context.data_channel_ready(); }));
+
+    const auto server_initial = server.proto_context.negotiations();
+    const auto client_initial = client.proto_context.negotiations();
+    client.proto_context.renegotiate();
+    client.proto_context.flush(true);
+    ASSERT_TRUE(pump_until([&] { return client.secondary_active && server.secondary_active; }));
+
+    const auto server_rekey = server.proto_context.negotiations();
+    ASSERT_NE(server_initial, server_rekey);
+    ASSERT_TRUE(server.proto_context.write_control_reply(server_rekey, "INFO_PRE,CR_TEXT:R:answer me"));
+    server.proto_context.flush(true);
+    ASSERT_TRUE(pump_until([&] { return client.control_messages.size() == 1; }));
+    const auto &[challenge, origin] = client.control_messages.front();
+    ASSERT_EQ(challenge, "INFO_PRE,CR_TEXT:R:answer me");
+    ASSERT_NE(client_initial, origin);
+
+    ASSERT_TRUE(client.proto_context.write_control_reply(origin, "CR_RESPONSE,YQ=="));
+    client.proto_context.write_control_string(std::string("ordinary control message"));
+    client.proto_context.flush(true);
+    ASSERT_TRUE(pump_until([&] { return server.control_messages.size() == 2; }));
+    EXPECT_NE(std::find(server.control_messages.begin(), server.control_messages.end(),
+                        std::make_pair(std::string("CR_RESPONSE,YQ=="), server_rekey)),
+              server.control_messages.end());
+    EXPECT_NE(std::find(server.control_messages.begin(), server.control_messages.end(),
+                        std::make_pair(std::string("ordinary control message"), server_initial)),
+              server.control_messages.end());
+
+    time += Time::Duration::seconds(3);
+    client.do_housekeeping();
+    server.do_housekeeping();
+    ASSERT_TRUE(client.proto_context.write_control_reply(origin, "reply after promotion"));
+    client.proto_context.write_control_string(std::string("ordinary after promotion"));
+    client.proto_context.flush(true);
+    ASSERT_TRUE(pump_until([&] { return server.control_messages.size() == 4; }));
+    EXPECT_EQ(server.control_messages[2].second, server_rekey);
+    EXPECT_EQ(server.control_messages[3].second, server_rekey);
+
+    client.proto_context.renegotiate();
+    EXPECT_FALSE(client.proto_context.write_control_reply(client_initial, "retired context"));
+    client.reset();
+    EXPECT_FALSE(client.proto_context.write_control_reply(origin, "context before reset"));
+    // Reset reuses the initial wire key ID, but must not reuse the original context ID.
+    EXPECT_FALSE(client.proto_context.write_control_reply(client_initial, "reused wire key ID"));
+}
+
 } // namespace
 
 // execute the unit test in one thread
@@ -1429,7 +1525,8 @@ int test(const int thread_num,
          bool force_resend_wkc = false,
          size_t control_payload = 378,
          size_t mssfix_ctrl = 0,
-         const data_channel_test &data_channel = {})
+         const data_channel_test &data_channel = {},
+         bool verify_control_reply_context = false)
 {
     try
     {
@@ -1591,6 +1688,11 @@ int test(const int thread_num,
 
         TestProtoClient cli_proto(cp, cli_stats);
         TestProtoServer serv_proto(sp, serv_stats);
+        if (verify_control_reply_context)
+        {
+            check_control_reply_context(cli_proto, serv_proto, time);
+            return 0;
+        }
 
         for (int i = 0; i < SITER; ++i)
         {
@@ -1770,6 +1872,11 @@ class ProtoUnitTest : public testing::Test
         openvpn::ProtoContext::set_log_level(openvpn::ProtoContext::default_log_level);
     }
 };
+
+TEST_F(ProtoUnitTest, ControlReplyFollowsReceivingContext)
+{
+    EXPECT_EQ(test(0, false, false, "", false, 378, 0, {}, true), 0);
+}
 
 TEST_F(ProtoUnitTest, base_single_thread_tls_ekm)
 {
@@ -2134,14 +2241,22 @@ class EventQueueVector : public openvpn::ClientEvent::Queue
     std::vector<openvpn::ClientEvent::Base::Ptr> events;
 };
 
+static void init_control_message_config(ClientProto::Session::Config &config, Time &time, ClientEvent::Queue::Ptr events)
+{
+    ClientRandomAPI::Ptr rng_cli(new ClientRandomAPI());
+    Frame::Ptr frame(new Frame(Frame::Context(128, 378, 128, 0, 16, 0)));
+    config.proto_context_config = create_client_proto_context(create_client_ssl_config(frame, rng_cli),
+                                                              frame,
+                                                              rng_cli,
+                                                              new MySessionStats,
+                                                              time);
+    config.cli_events = std::move(events);
+}
+
 TEST(proto, client_proto_check_cc_msg)
 {
     asio::io_context io_context;
-    ClientRandomAPI::Ptr rng_cli(new ClientRandomAPI());
-    Frame::Ptr frame(new Frame(Frame::Context(128, 378, 128, 0, 16, 0)));
-    MySessionStats::Ptr cli_stats(new MySessionStats);
     Time time;
-
     openvpn::ClientEvent::Queue::Ptr eqv_ptr = new EventQueueVector{};
     /* keep a reference to the right class to avoid repeated casted */
     EventQueueVector *eqv = dynamic_cast<EventQueueVector *>(eqv_ptr.get());
@@ -2149,13 +2264,8 @@ TEST(proto, client_proto_check_cc_msg)
     ASSERT_TRUE(eqv);
 
     MockCallback mockCB;
-    openvpn::ClientProto::Session::Config clisessconf{};
-    clisessconf.proto_context_config = create_client_proto_context(create_client_ssl_config(frame, rng_cli),
-                                                                   frame,
-                                                                   rng_cli,
-                                                                   std::move(cli_stats),
-                                                                   time);
-    clisessconf.cli_events = std::move(eqv_ptr);
+    ClientProto::Session::Config clisessconf{};
+    init_control_message_config(clisessconf, time, std::move(eqv_ptr));
     openvpn::ClientProto::Session::Ptr clisession = new ClientProto::Session{io_context, clisessconf, &mockCB};
 
     clisession->validate_and_post_cc_msg("valid message");
@@ -2171,4 +2281,74 @@ TEST(proto, client_proto_check_cc_msg)
     ASSERT_TRUE(uf);
     EXPECT_EQ(uf->name, "Invalid chars in control message");
     EXPECT_EQ(uf->reason, "Control channel message with invalid characters not allowed to be send with post_cc_msg");
+}
+
+static ClientProto::Session::Ptr create_cr_text_session(asio::io_context &io_context,
+                                                        Time &time,
+                                                        ClientEvent::Queue::Ptr events,
+                                                        bool enable_challenges)
+{
+    ClientProto::Session::Config config{};
+    init_control_message_config(config, time, std::move(events));
+    config.info = true;
+    config.cr_text_challenges = enable_challenges;
+    return new ClientProto::Session{io_context, config, nullptr};
+}
+
+static void deliver_control_message(ClientProto::Session &session, const std::string &message,
+                                    unsigned int context_id)
+{
+    auto packet = BufferAllocatedRc::Create(message.size() + 1, 0);
+    ProtoContext::write_control_string(message, *packet);
+    // The cast reaches the private interface used by ProtoContext.
+    ((ProtoContextCallbackInterface &)session).control_recv_from_context(std::move(packet), context_id);
+}
+
+TEST(proto, cr_text_opt_in_preserves_legacy_info)
+{
+    asio::io_context io_context;
+    Time time;
+    RCPtr<EventQueueVector> events = new EventQueueVector{};
+    auto session = create_cr_text_session(io_context, time, events, false);
+    deliver_control_message(*session, "INFO_PRE,CR_TEXT:R:legacy", 1);
+    ASSERT_EQ(events->events.size(), 1u);
+    EXPECT_EQ(events->events.front()->id(), ClientEvent::INFO);
+    EXPECT_EQ(events->events.front()->render(), "CR_TEXT:R:legacy");
+}
+
+TEST(proto, cr_text_rejects_replaced_and_retired_challenges)
+{
+    asio::io_context io_context;
+    Time time;
+    RCPtr<EventQueueVector> events = new EventQueueVector{};
+    auto session = create_cr_text_session(io_context, time, events, true);
+    const auto get_id = [](const ClientEvent::Base &event)
+    {
+        const auto info = event.render();
+        return info.substr(0, info.find(','));
+    };
+
+    deliver_control_message(*session, "INFO_PRE,CR_TEXT:R:first", 42);
+    ASSERT_EQ(events->events.size(), 1u);
+    EXPECT_EQ(events->events.front()->id(), ClientEvent::CR_TEXT_CHALLENGE);
+    const auto first = get_id(*events->events.front());
+
+    // Both messages use the same receive context, so context alone cannot identify the reply.
+    deliver_control_message(*session, "INFO,CR_TEXT:R:second, with a comma", 42);
+    ASSERT_EQ(events->events.size(), 2u);
+    const auto second = get_id(*events->events.back());
+    ASSERT_FALSE(second.empty());
+    ASSERT_NE(first, second);
+    EXPECT_EQ(events->events.back()->render(), second + ",CR_TEXT:R:second, with a comma");
+
+    deliver_control_message(*session, "INFO_PRE,CR_TEXT:R:no\nnewlines", 43);
+    deliver_control_message(*session, "INFO_PRE,CR_TEXT:R", 43);
+    EXPECT_EQ(events->events.size(), 2u);
+    EXPECT_STREQ(session->post_cr_text_response(first, "old"), "STALE_CHALLENGE");
+    const std::string too_large(ClientProto::Session::MAX_CR_TEXT_ANSWER_SIZE + 1, 'a');
+    EXPECT_STREQ(session->post_cr_text_response(second, too_large), "ANSWER_TOO_LARGE");
+    // Context 42 does not exist on this Session. Reaching the context check proves the
+    // rejected reply and ignored messages did not consume or replace the current challenge.
+    EXPECT_STREQ(session->post_cr_text_response(second, "current"), "CONTEXT_RETIRED");
+    EXPECT_STREQ(session->post_cr_text_response(second, "duplicate"), "STALE_CHALLENGE");
 }

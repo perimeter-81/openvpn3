@@ -55,6 +55,8 @@ enum Type
     RELAY,
     COMPRESSION_ENABLED,
     UNSUPPORTED_FEATURE,
+    CR_TEXT_CHALLENGE,
+    CR_TEXT_REPLY_REJECTED,
 
     // start of nonfatal errors, must be marked by NONFATAL_ERROR_START below
     TRANSPORT_ERROR,
@@ -130,6 +132,8 @@ inline const char *event_name(const Type type)
         "RELAY",
         "COMPRESSION_ENABLED",
         "UNSUPPORTED_FEATURE",
+        "CR_TEXT_CHALLENGE",
+        "CR_TEXT_REPLY_REJECTED",
 
         // nonfatal errors
         "TRANSPORT_ERROR",
