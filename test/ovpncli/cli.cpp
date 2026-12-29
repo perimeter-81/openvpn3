@@ -1074,6 +1074,7 @@ int openvpn_client(int argc, char *argv[], const std::string *profile_content)
         { "remote-override",required_argument,  nullptr,       5  },
 #endif
         { "tbc",            no_argument,        nullptr,       6  },
+        { "no-reneg",       no_argument,        nullptr,       7  },
         { "app-custom-protocols", required_argument, nullptr, 'K' },
         { "certcheck-cert", required_argument, nullptr, 'o' },
         { "certcheck-pkey", required_argument, nullptr, 'O' },
@@ -1127,6 +1128,7 @@ int openvpn_client(int argc, char *argv[], const std::string *profile_content)
             bool wintun = false;
             bool allowLocalDnsResolvers = false;
             bool enableLegacyAlgorithms = false;
+            bool disableRenegotiation = false;
             bool enableNonPreferredDCO = false;
             bool merge = false;
             bool version = false;
@@ -1172,6 +1174,9 @@ int openvpn_client(int argc, char *argv[], const std::string *profile_content)
 #endif
                 case 6: // --tbc
                     generateTunBuilderCaptureEvent = true;
+                    break;
+                case 7: // --no-reneg
+                    disableRenegotiation = true;
                     break;
                 case 'e':
                     eval = true;
@@ -1387,6 +1392,7 @@ int openvpn_client(int argc, char *argv[], const std::string *profile_content)
                     config.wintun = wintun;
                     config.allowLocalDnsResolvers = allowLocalDnsResolvers;
                     config.enableLegacyAlgorithms = enableLegacyAlgorithms;
+                    config.disableRenegotiation = disableRenegotiation;
                     config.enableNonPreferredDCAlgorithms = enableNonPreferredDCO;
                     config.ssoMethods = ssoMethods;
                     config.appCustomProtocols = appCustomProtocols;
@@ -1625,6 +1631,7 @@ int openvpn_client(int argc, char *argv[], const std::string *profile_content)
         std::cout << "--sso-methods              : auth pending methods to announce via IV_SSO" << std::endl;
         std::cout << "--write-url, -Z            : write INFO URL to file" << std::endl;
         std::cout << "--tbc                      : generate INFO_JSON/TUN_BUILDER_CAPTURE event" << std::endl;
+        std::cout << "--no-reneg                 : never renegotiate, end the session instead" << std::endl;
         std::cout << "--app-custom-protocols, -K : ACC protocols to advertise" << std::endl;
         std::cout << "--certcheck-cert, -o       : path to certificate PEM for certcheck" << std::endl;
         std::cout << "--certcheck-pkey, -O       : path to decrypted pkey PEM for certcheck" << std::endl;

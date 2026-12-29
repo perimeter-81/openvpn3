@@ -252,7 +252,11 @@ class PacketIDDataSend
         if (pid_.wide)
             return false;
 
+#ifdef OPENVPN_POC_PID_WRAP_AT // POC only: fire the wrap warning after a few packets
+        const PacketIDData::data_id_t wrap_at = OPENVPN_POC_PID_WRAP_AT;
+#else
         const PacketIDData::data_id_t wrap_at = 0xFF000000;
+#endif
         return pid_.id >= wrap_at;
     }
 

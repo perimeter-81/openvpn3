@@ -1,0 +1,109 @@
+name: POC no renegotiation
+on:
+  push:
+    branches: ['poc/**']
+  workflow_dispatch:
+
+jobs:
+  poc:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y openvpn cmake ninja-build g++ pkg-config libssl-dev liblz4-dev \
+            libasio-dev libjsoncpp-dev libxxhash-dev libcap-dev liblzo2-dev libnl-genl-3-dev iputils-ping
+
+      - name: Build ovpncli (POC packet-ID limit 5000)
+        run: |
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF \
+            -DCMAKE_CXX_FLAGS="-DOPENVPN_POC_PID_WRAP_AT=5000"
+          cmake --build build --target ovpncli
+          find build -name ovpncli -type f -perm -u+x
+
+      - name: Certs and network namespace
+        run: |
+          mkdir -p /tmp/poc && cd /tmp/poc
+          openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 2 -subj /CN=ca -keyout ca.key -out ca.crt
+          for n in server client; do
+            openssl req -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -subj /CN=$n -keyout $n.key -out $n.csr
+            openssl x509 -req -in $n.csr -CA ca.crt -CAkey ca.key -CAcreateserial -days 2 -out $n.crt
+          done
+          printf '#!/bin/sh\necho "AUTH CALL $(date +%%T) user=$(head -1 $1)" >> /tmp/poc/auth.log\nexit 0\n' > auth.sh
+          chmod 755 auth.sh
+          sudo ip netns add srv
+          sudo ip link add veth0 type veth peer name veth1
+          sudo ip link set veth1 netns srv
+          sudo ip addr add 192.168.77.1/24 dev veth0 && sudo ip link set veth0 up
+          sudo ip netns exec srv ip addr add 192.168.77.2/24 dev veth1
+          sudo ip netns exec srv ip link set veth1 up
+          sudo ip netns exec srv ip link set lo up
+
+      - name: Run scenarios
+        run: |
+          CLI=$(find build -name ovpncli -type f -perm -u+x | head -1)
+          cd /tmp/poc
+          run() { # name srv_reneg cli_reneg flag traffic
+            name=$1; d=/tmp/poc/out/$name; mkdir -p $d; : > auth.log
+            cat > server.conf <<EOF
+          dev tun
+          proto udp
+          local 192.168.77.2
+          port 1194
+          topology subnet
+          server 10.8.0.0 255.255.255.0
+          ca /tmp/poc/ca.crt
+          cert /tmp/poc/server.crt
+          key /tmp/poc/server.key
+          dh none
+          data-ciphers AES-256-GCM
+          script-security 2
+          auth-user-pass-verify /tmp/poc/auth.sh via-file
+          reneg-sec $2
+          keepalive 5 60
+          verb 4
+          EOF
+            cat > client.ovpn <<EOF
+          client
+          dev tun
+          proto udp
+          remote 192.168.77.2 1194
+          auth-user-pass
+          reneg-sec $3
+          verb 4
+          <ca>
+          $(cat ca.crt)
+          </ca>
+          <cert>
+          $(cat client.crt)
+          </cert>
+          <key>
+          $(cat client.key)
+          </key>
+          EOF
+            sudo ip netns exec srv openvpn --config server.conf > $d/server.log 2>&1 &
+            sleep 2
+            sudo timeout 60 $GITHUB_WORKSPACE/$CLI $4 -u poc -p poc client.ovpn > $d/client.log 2>&1 &
+            cpid=$!
+            if [ "$5" = traffic ]; then sleep 8; sudo ping -f -c 20000 -s 100 10.8.0.1 > $d/ping.log 2>&1 || true; fi
+            wait $cpid || true
+            sudo pkill -f "openvpn --config server.conf" || true; sleep 1
+            cp auth.log $d/auth.log
+            echo "| $name | $(grep -c 'AUTH CALL' $d/auth.log) | $(grep -ci 'soft reset' $d/server.log) | $(grep -o 'RENEG-DISABLED:.*' $d/client.log | head -1) |" >> $GITHUB_STEP_SUMMARY
+          }
+          echo "| run | auth calls | server soft resets | client RENEG-DISABLED |" >> $GITHUB_STEP_SUMMARY
+          echo "|---|---|---|---|" >> $GITHUB_STEP_SUMMARY
+          run A-server-before 15 0 ""          none
+          run A-server-after  15 0 --no-reneg  none
+          run B-client-before 0 15 ""          none
+          run B-client-after  0 15 --no-reneg  none
+          run C-pid-before    0 0  ""          traffic
+          run C-pid-after     0 0  --no-reneg  traffic
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: reneg-poc-logs
+          path: /tmp/poc/out
