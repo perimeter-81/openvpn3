@@ -13,7 +13,7 @@ files are listed below, so the source of everything we ship stays public.
 |------------------------------------|-----------------------------------------------------------------|
 | `master`, `released`, `hotfix/*`   | Unmodified upstream branches (see [VersionNumbering.md](VersionNumbering.md)) |
 | `chkp/<version>`                   | Upstream tag `release/<version>` plus the changes listed below  |
-| `feature/<name>`, `fix/<name>`     | Work in progress, merged into a `chkp/<version>` branch by pull request |
+| `<type>/P81-<id>-<name>`           | Work in progress for Jira issue `P81-<id>`, merged into a `chkp/<version>` branch by pull request. `<type>` is `story`, `task` or `bugfix` |
 
 `chkp/3.11.9` is based on upstream tag `release/3.11.9`.
 
