@@ -108,6 +108,8 @@ enum Type
     PKTID_REPLAY,
     PKTID_TIME_BACKTRACK,
 
+    RENEG_DISABLED, // renegotiation needed but disabled, session ended
+
     N_ERRORS,
 
     // undefined error
@@ -200,6 +202,7 @@ inline const char *name(const size_t type)
         "PKTID_EXPIRE",
         "PKTID_REPLAY",
         "PKTID_TIME_BACKTRACK",
+        "RENEG_DISABLED",
     };
 
     static_assert(N_ERRORS == array_size(names), "error names array inconsistency");

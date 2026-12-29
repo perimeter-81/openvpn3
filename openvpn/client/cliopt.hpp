@@ -1328,6 +1328,7 @@ class ClientOptions : public RC<thread_unsafe_refcount>
         cp->tls_crypt_factory.reset(new CryptoTLSCryptFactory<SSLLib::CryptoAPI>());
         cp->tls_crypt_metadata_factory.reset(new CryptoTLSCryptMetadataFactory());
         cp->tlsprf_factory.reset(new CryptoTLSPRFFactory<SSLLib::CryptoAPI>());
+        cp->reneg_disable = config.clientconf.disableRenegotiation;
         cp->load(opt, *proto_context_options, config.default_key_direction, false);
         cp->set_xmit_creds(!autologin || pcc.hasEmbeddedPassword() || autologin_sessions);
         cp->extra_peer_info = build_peer_info(config, pcc, autologin_sessions);

@@ -1420,6 +1420,12 @@ class Session : ProtoContextCallbackInterface,
                 proto_context.housekeeping();
                 if (proto_context.invalidated())
                 {
+                    if (proto_context.invalidation_reason() == Error::RENEG_DISABLED)
+                    {
+                        // halt instead of reconnecting: the owner decides about a fresh connection
+                        fatal_ = Error::CLIENT_HALT;
+                        fatal_reason_ = "RENEG_DISABLED";
+                    }
                     if (notify_callback)
                     {
                         OPENVPN_LOG("Session invalidated: " << Error::name(proto_context.invalidation_reason()));
