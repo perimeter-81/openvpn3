@@ -1422,7 +1422,8 @@ class Session : ProtoContextCallbackInterface,
                 {
                     if (proto_context.invalidation_reason() == Error::RENEG_DISABLED)
                     {
-                        // halt instead of reconnecting: the owner decides about a fresh connection
+                        // halt instead of reconnecting: a reconnect would start a new handshake and a new challenge;
+                        // the application decides about a new connection
                         fatal_ = Error::CLIENT_HALT;
                         fatal_reason_ = "RENEG_DISABLED";
                     }
