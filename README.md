@@ -1,6 +1,9 @@
 OpenVPN 3
 =========
 
+> This is the Check Point fork of OpenVPN 3. See [README-fork.md](README-fork.md)
+> for the changes it contains.
+
 OpenVPN 3 is a C++ class library that implements the functionality of an
 OpenVPN client, and is protocol-compatible with the OpenVPN 2.x branch.
 
