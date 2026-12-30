@@ -313,6 +313,15 @@ class Session : ProtoContextCallbackInterface,
         return fatal_reason_;
     }
 
+#ifdef UNIT_TEST
+    // test seam: end the protocol session for reason, then run the housekeeping the timer would run
+    void invalidate_and_housekeep(const Error::Type reason)
+    {
+        proto_context.disconnect(reason);
+        housekeeping_callback(openvpn_io::error_code());
+    }
+#endif
+
     // Getters for values which could potentially be modified by
     // a server's AUTH_FAILED,TEMP response flags
     RemoteList::Advance advance_type() const

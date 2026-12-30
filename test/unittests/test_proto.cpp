@@ -25,6 +25,7 @@
 #include <cstdint>
 #include <cstring>
 #include <limits>
+#include <memory>
 #include <thread>
 
 #include <gmock/gmock.h>
@@ -1028,6 +1029,9 @@ struct data_channel_test
     bool client_reneg_disable = false;
     //! With the data channel up, have the server renegotiate and check that the client refuses.
     bool verify_server_soft_reset_refused = false;
+    //! When set, the client data channel reports its key limit once the flag turns true, as a packet ID
+    //! nearing wrap or the AEAD usage limit would; check instead that this ends the session.
+    std::shared_ptr<bool> client_key_limit;
     //! Use TLS EKM key derivation and epoch data keys, which also means DATA_V2 packets.
     bool use_epoch_keys = false;
     //! With the data channel up, also check that a data packet naming an unknown epoch is dropped.
@@ -1395,6 +1399,153 @@ class LeavesBytesOnDecryptErrorFactory : public CryptoDCFactory
 };
 
 /**
+ * @brief Data channel that reports its key limit on demand
+ * @details encrypt() returning true is how a packet ID nearing wrap and the AEAD usage limit
+ *          reach the protocol, so this stands in for both without sending billions of packets.
+ */
+class KeyLimitOnEncrypt : public CryptoDCInstance
+{
+  public:
+    /**
+     * @brief Wrap a working data channel instance
+     * @param inner_arg The instance that does the work
+     * @param key_limit_arg Once true, every encrypt reports the key limit
+     */
+    KeyLimitOnEncrypt(CryptoDCInstance::Ptr inner_arg, std::shared_ptr<bool> key_limit_arg)
+        : inner(std::move(inner_arg)), key_limit(std::move(key_limit_arg))
+    {
+    }
+
+    bool encrypt(BufferAllocated &buf, const unsigned char *op32) override
+    {
+        return inner->encrypt(buf, op32) || *key_limit;
+    }
+
+    Error::Type decrypt(BufferAllocated &buf, std::time_t now, const unsigned char *op32) override
+    {
+        return inner->decrypt(buf, now, op32);
+    }
+
+    unsigned int defined() const override
+    {
+        return inner->defined();
+    }
+
+    void init_cipher(StaticKey &&encrypt_key, StaticKey &&decrypt_key) override
+    {
+        inner->init_cipher(std::move(encrypt_key), std::move(decrypt_key));
+    }
+
+    void init_hmac(StaticKey &&encrypt_key, StaticKey &&decrypt_key) override
+    {
+        inner->init_hmac(std::move(encrypt_key), std::move(decrypt_key));
+    }
+
+    void init_pid(const char *recv_name, const int recv_unit, const SessionStats::Ptr &recv_stats_arg) override
+    {
+        inner->init_pid(recv_name, recv_unit, recv_stats_arg);
+    }
+
+    void init_remote_peer_id(const int remote_peer_id) override
+    {
+        inner->init_remote_peer_id(remote_peer_id);
+    }
+
+    bool consider_compression(const CompressContext &comp_ctx) override
+    {
+        return inner->consider_compression(comp_ctx);
+    }
+
+    void explicit_exit_notify() override
+    {
+        inner->explicit_exit_notify();
+    }
+
+    void rekey(const RekeyType type) override
+    {
+        inner->rekey(type);
+    }
+
+  private:
+    CryptoDCInstance::Ptr inner;
+    std::shared_ptr<bool> key_limit;
+};
+
+//! Hands out KeyLimitOnEncrypt instances around those of a working context
+class KeyLimitOnEncryptContext : public CryptoDCContext
+{
+  public:
+    KeyLimitOnEncryptContext(CryptoDCContext::Ptr inner_arg, std::shared_ptr<bool> key_limit_arg)
+        : CryptoDCContext(inner_arg->crypto_info().key_derivation()),
+          inner(std::move(inner_arg)), key_limit(std::move(key_limit_arg))
+    {
+    }
+
+    CryptoDCInstance::Ptr new_obj(const unsigned int key_id) override
+    {
+        return new KeyLimitOnEncrypt(inner->new_obj(key_id), key_limit);
+    }
+
+    CryptoDCSettingsData crypto_info() override
+    {
+        return inner->crypto_info();
+    }
+
+    size_t encap_overhead() const override
+    {
+        return inner->encap_overhead();
+    }
+
+  private:
+    CryptoDCContext::Ptr inner;
+    std::shared_ptr<bool> key_limit;
+};
+
+//! Hands out KeyLimitOnEncryptContext objects around those of a working factory
+class KeyLimitOnEncryptFactory : public CryptoDCFactory
+{
+  public:
+    KeyLimitOnEncryptFactory(CryptoDCFactory::Ptr inner_arg, std::shared_ptr<bool> key_limit_arg)
+        : inner(std::move(inner_arg)), key_limit(std::move(key_limit_arg))
+    {
+    }
+
+    CryptoDCContext::Ptr new_obj(const CryptoDCSettingsData settings) override
+    {
+        return new KeyLimitOnEncryptContext(inner->new_obj(settings), key_limit);
+    }
+
+  private:
+    CryptoDCFactory::Ptr inner;
+    std::shared_ptr<bool> key_limit;
+};
+
+/**
+ * @brief Check that a key limit reported by the data channel ends a session that may not renegotiate
+ * @param sender The end whose data channel is a KeyLimitOnEncrypt, with reneg_disable
+ * @param key_limit The flag that makes the sender's data channel report the limit
+ * @return true if the sender ended its session with RENEG_DISABLED and did not renegotiate
+ */
+bool key_limit_ends_session(TestProto &sender, bool &key_limit)
+{
+    const auto &stats = dynamic_cast<const MySessionStats &>(sender.proto_context.stat());
+    key_limit = true;
+    sender.data_encrypt_string("Vladimir: We'll hang ourselves tomorrow. Unless Godot comes.");
+    if (!sender.proto_context.invalidated()
+        || sender.proto_context.invalidation_reason() != Error::RENEG_DISABLED)
+    {
+        std::cerr << "the key limit did not end the session with RENEG_DISABLED\n";
+        return false;
+    }
+    if (stats.get_error_count(Error::N_KEY_LIMIT_RENEG) != 0)
+    {
+        std::cerr << "a key limit renegotiation was scheduled\n";
+        return false;
+    }
+    return true;
+}
+
+/**
  * @brief Check that nothing is handed on when the data channel reports a failed decrypt
  * @details The receiver has to be using LeavesBytesOnDecryptError, so that the check is
  *          of the caller and not of the data channel implementation.
@@ -1431,6 +1582,10 @@ bool decrypt_error_packet_dropped(TestProto &sender, TestProto &receiver)
  */
 bool data_channel_checks_pass(const data_channel_test &config, TestProto &client, TestProto &server)
 {
+    if (config.client_key_limit)
+    {
+        return key_limit_ends_session(client, *config.client_key_limit);
+    }
     if (config.verify_data_limit_renegotiation)
     {
         return config.client_reneg_disable ? data_limit_ends_session(client, server)
@@ -1518,6 +1673,11 @@ int test(const int thread_num,
             cp->remote_peer_id = 100;
         }
         cp->reneg_disable = data_channel.client_reneg_disable;
+        if (data_channel.client_key_limit)
+        {
+            *data_channel.client_key_limit = false; // a retry starts with the limit not reached
+            cp->dc.set_factory(new KeyLimitOnEncryptFactory(cp->dc.factory(), data_channel.client_key_limit));
+        }
 
         // server config
         MySessionStats::Ptr serv_stats(new MySessionStats);
@@ -1980,6 +2140,17 @@ TEST_F(ProtoUnitTest, ServerSoftResetRefusedWhenRenegotiationDisabled)
     EXPECT_EQ(data_channel_test_retry(config), 0);
 }
 
+// Without renegotiation, an AEAD key limit (packet ID nearing wrap, usage limit) ends the session instead
+TEST_F(ProtoUnitTest, KeyLimitEndsSessionWhenRenegotiationDisabled)
+{
+    data_channel_test config;
+    config.cipher = "AES-256-GCM";
+    config.verify = true;
+    config.client_reneg_disable = true;
+    config.client_key_limit = std::make_shared<bool>(false);
+    EXPECT_EQ(data_channel_test_retry(config), 0);
+}
+
 TEST_F(ProtoUnitTest, UnencryptablePacketIsDropped)
 {
     data_channel_test config;
@@ -2274,4 +2445,60 @@ TEST(proto, client_proto_check_cc_msg)
     ASSERT_TRUE(uf);
     EXPECT_EQ(uf->name, "Invalid chars in control message");
     EXPECT_EQ(uf->reason, "Control channel message with invalid characters not allowed to be send with post_cc_msg");
+}
+
+class CountingTerminateCallback : public openvpn::ClientProto::NotifyCallback
+{
+  public:
+    void client_proto_terminate() override
+    {
+        ++terminated;
+    }
+
+    int terminated = 0;
+};
+
+/**
+ * @brief End a fresh client session for reason and run its housekeeping
+ * @param reason Why the protocol session ended
+ * @param callback Told when the client session terminates
+ * @return The client session, for its fatal() and fatal_reason()
+ */
+static ClientProto::Session::Ptr client_session_ended_by(const Error::Type reason, CountingTerminateCallback &callback)
+{
+    static asio::io_context io_context;
+    ClientRandomAPI::Ptr rng_cli(new ClientRandomAPI());
+    Frame::Ptr frame(new Frame(Frame::Context(128, 378, 128, 0, 16, 0)));
+    static Time time;
+
+    ClientProto::Session::Config clisessconf{};
+    clisessconf.proto_context_config = create_client_proto_context(create_client_ssl_config(frame, rng_cli),
+                                                                   frame,
+                                                                   rng_cli,
+                                                                   MySessionStats::Ptr(new MySessionStats),
+                                                                   time);
+    clisessconf.cli_events = new EventQueueVector{};
+    ClientProto::Session::Ptr clisession = new ClientProto::Session{io_context, clisessconf, &callback};
+    clisession->invalidate_and_housekeep(reason);
+    return clisession;
+}
+
+// Ending the session because it may not renegotiate halts the client instead of reconnecting
+TEST(proto, client_halts_on_reneg_disabled)
+{
+    CountingTerminateCallback callback;
+    const ClientProto::Session::Ptr clisession = client_session_ended_by(Error::RENEG_DISABLED, callback);
+    EXPECT_EQ(clisession->fatal(), Error::CLIENT_HALT);
+    EXPECT_EQ(clisession->fatal_reason(), "RENEG_DISABLED");
+    EXPECT_EQ(callback.terminated, 1);
+}
+
+// Any other end of the session stays non-fatal, so the client still reconnects
+TEST(proto, client_reconnects_on_other_invalidation)
+{
+    CountingTerminateCallback callback;
+    const ClientProto::Session::Ptr clisession = client_session_ended_by(Error::KEEPALIVE_TIMEOUT, callback);
+    EXPECT_EQ(clisession->fatal(), Error::UNDEF);
+    EXPECT_TRUE(clisession->fatal_reason().empty());
+    EXPECT_EQ(callback.terminated, 1);
 }
