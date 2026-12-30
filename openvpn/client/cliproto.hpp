@@ -313,6 +313,15 @@ class Session : ProtoContextCallbackInterface,
         return fatal_reason_;
     }
 
+#ifdef UNIT_TEST
+    // test seam: end the protocol session for reason, then run the housekeeping the timer would run
+    void invalidate_and_housekeep(const Error::Type reason)
+    {
+        proto_context.disconnect(reason);
+        housekeeping_callback(openvpn_io::error_code());
+    }
+#endif
+
     // Getters for values which could potentially be modified by
     // a server's AUTH_FAILED,TEMP response flags
     RemoteList::Advance advance_type() const
@@ -1420,6 +1429,13 @@ class Session : ProtoContextCallbackInterface,
                 proto_context.housekeeping();
                 if (proto_context.invalidated())
                 {
+                    if (proto_context.invalidation_reason() == Error::RENEG_DISABLED)
+                    {
+                        // halt instead of reconnecting: a reconnect would start a new handshake and a new challenge;
+                        // the application decides about a new connection
+                        fatal_ = Error::CLIENT_HALT;
+                        fatal_reason_ = "RENEG_DISABLED";
+                    }
                     if (notify_callback)
                     {
                         OPENVPN_LOG("Session invalidated: " << Error::name(proto_context.invalidation_reason()));

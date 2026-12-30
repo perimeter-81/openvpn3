@@ -87,12 +87,41 @@ of `SSL Handshake:`. Drop this commit once an upstream release includes it.
 Files: `openvpn/openssl/compat.hpp`, `openvpn/openssl/ssl/sslctx.hpp`,
 `openvpn/ssl/proto.hpp`.
 
+### 4. `disableRenegotiation`: no TLS renegotiation
+
+`ClientAPI::Config::disableRenegotiation` makes the client never renegotiate,
+for servers that run a one-time challenge per connection and would challenge
+again on every renegotiation. Off by default. When on:
+
+- there is no renegotiation timer and no timed key expiry, whatever `reneg-sec`
+  says (stock OpenVPN 3 treats `reneg-sec 0` as 7 days);
+- a server soft reset (`CONTROL_SOFT_RESET_V1`) is refused and the session ends;
+- reaching a key limit (packet ID nearing wrap, the AEAD usage limit or the
+  data limit) ends the session instead of renegotiating.
+
+The application then gets a fatal `CLIENT_HALT` event with info
+`RENEG_DISABLED`, followed by `DISCONNECTED`. The client does not reconnect;
+the application decides about a new connection.
+
+The server must not renegotiate either: `reneg-sec 0`, no `reneg-bytes` or
+`reneg-pkts`, and AEAD data ciphers only. With default settings, `reneg-sec 0`
+is enough. Otherwise a server renegotiation ends the connection.
+
+The built-in key limits can still end a long session on either side: the
+packet ID nearing wrap (about 4.28 billion packets on one key) and the
+AES-GCM usage limit. Epoch data keys (OpenVPN 2.7 or later on both ends)
+rotate the data keys without renegotiating, which effectively removes both.
+
+Files: `client/ovpncli.hpp`, `openvpn/client/cliopt.hpp`,
+`openvpn/client/cliproto.hpp`, `openvpn/error/error.hpp`,
+`openvpn/ssl/proto.hpp`, `test/unittests/test_proto.cpp`.
+
 ## Tests
 
 The fork tests are part of the upstream `coreUnitTests` target.
 Build as described in [README.md](README.md), then run:
 
-    coreUnitTests --gtest_filter=TunWin.*
+    coreUnitTests --gtest_filter=TunWin.*:*RenegotiationDisabled*:proto.reneg_disable*:proto.client_halts*:proto.client_reconnects*
 
 The `TunWin` tests are built on Windows only. No build defines
 `OPENVPN_WIN_SKIP_ADAPTER_CONFIG`, so after changing code under that define,

@@ -1024,6 +1024,10 @@ struct data_channel_test
     bool verify_unencryptable_dropped = false;
     //! With the data channel up, check instead that reaching the data limit asks for a renegotiation.
     bool verify_data_limit_renegotiation = false;
+    //! The client never renegotiates: a data limit or a server soft reset ends its session instead.
+    bool client_reneg_disable = false;
+    //! With the data channel up, have the server renegotiate and check that the client refuses.
+    bool verify_server_soft_reset_refused = false;
     //! Use TLS EKM key derivation and epoch data keys, which also means DATA_V2 packets.
     bool use_epoch_keys = false;
     //! With the data channel up, also check that a data packet naming an unknown epoch is dropped.
@@ -1142,6 +1146,41 @@ bool data_limit_triggers_renegotiation(TestProto &sender, TestProto &receiver)
     }
     std::cerr << "no key limit renegotiation after sending " << give_up_after << " bytes\n";
     return false;
+}
+
+/**
+ * @brief Check that a key which reaches its data limit ends a session that may not renegotiate
+ * @param sender The end that sends until the limit, on a 64-bit block cipher, with reneg_disable
+ * @param receiver The other end
+ * @return true if the sender ended its session with RENEG_DISABLED and did not renegotiate
+ */
+bool data_limit_ends_session(TestProto &sender, TestProto &receiver)
+{
+    const BufferPtr heard = receiver.data_encrypt_string("Vladimir: Say something! Estragon: I'm trying.");
+    if (const ProtoContext::PacketType type = sender.proto_context.packet_type(*heard); type.is_data())
+    {
+        sender.data_decrypt(type, *heard);
+    }
+
+    const auto &stats = dynamic_cast<const MySessionStats &>(sender.proto_context.stat());
+    const std::string payload(300, 'x');
+    constexpr size_t give_up_after = size_t{2} * OPENVPN_BS64_DATA_LIMIT;
+    for (size_t sent = 0; sent < give_up_after && !sender.proto_context.invalidated(); sent += payload.size())
+    {
+        sender.data_encrypt_string(payload.c_str());
+    }
+    if (!sender.proto_context.invalidated()
+        || sender.proto_context.invalidation_reason() != Error::RENEG_DISABLED)
+    {
+        std::cerr << "the data limit did not end the session with RENEG_DISABLED\n";
+        return false;
+    }
+    if (stats.get_error_count(Error::N_KEY_LIMIT_RENEG) != 0)
+    {
+        std::cerr << "a key limit renegotiation was scheduled\n";
+        return false;
+    }
+    return true;
 }
 
 /**
@@ -1394,7 +1433,8 @@ bool data_channel_checks_pass(const data_channel_test &config, TestProto &client
 {
     if (config.verify_data_limit_renegotiation)
     {
-        return data_limit_triggers_renegotiation(client, server);
+        return config.client_reneg_disable ? data_limit_ends_session(client, server)
+                                           : data_limit_triggers_renegotiation(client, server);
     }
     if (!data_channel_protects(client, server) || !data_channel_protects(server, client))
     {
@@ -1477,6 +1517,7 @@ int test(const int thread_num,
             cp->enable_op32 = true;
             cp->remote_peer_id = 100;
         }
+        cp->reneg_disable = data_channel.client_reneg_disable;
 
         // server config
         MySessionStats::Ptr serv_stats(new MySessionStats);
@@ -1660,6 +1701,22 @@ int test(const int thread_num,
                         if (!data_channel_checks_pass(data_channel, cli_proto, serv_proto))
                         {
                             return 1;
+                        }
+                        if (data_channel.verify_server_soft_reset_refused)
+                        {
+                            serv_proto.proto_context.renegotiate();
+                            for (int k = 0; k < ITER && !cli_proto.proto_context.invalidated(); ++k)
+                            {
+                                client_to_server.xfer(cli_proto, serv_proto);
+                                server_to_client.xfer(serv_proto, cli_proto);
+                                time += time_step;
+                            }
+                            if (!cli_proto.proto_context.invalidated()
+                                || cli_proto.proto_context.invalidation_reason() != Error::RENEG_DISABLED)
+                            {
+                                std::cerr << "the client did not refuse the server soft reset\n";
+                                return 1;
+                            }
                         }
                         data_channel_verified = true;
                         break;
@@ -1897,6 +1954,32 @@ TEST_F(ProtoUnitTest, DataLimitTriggersRenegotiation)
     EXPECT_EQ(data_channel_test_retry(config), 0);
 }
 
+// Without renegotiation, the data limit ends the session instead
+TEST_F(ProtoUnitTest, DataLimitEndsSessionWhenRenegotiationDisabled)
+{
+    if (!SSLLib::CryptoAPI::CipherContext::is_supported(nullptr, CryptoAlgs::DES_EDE3_CBC))
+    {
+        GTEST_SKIP_("DES-EDE3-CBC is not available in this crypto library");
+    }
+
+    data_channel_test config;
+    config.cipher = "DES-EDE3-CBC";
+    config.verify = true;
+    config.verify_data_limit_renegotiation = true;
+    config.client_reneg_disable = true;
+    EXPECT_EQ(data_channel_test_retry(config), 0);
+}
+
+// A client that may not renegotiate ends the session on a server soft reset
+TEST_F(ProtoUnitTest, ServerSoftResetRefusedWhenRenegotiationDisabled)
+{
+    data_channel_test config;
+    config.verify = true;
+    config.client_reneg_disable = true;
+    config.verify_server_soft_reset_refused = true;
+    EXPECT_EQ(data_channel_test_retry(config), 0);
+}
+
 TEST_F(ProtoUnitTest, UnencryptablePacketIsDropped)
 {
     data_channel_test config;
@@ -1989,6 +2072,26 @@ TEST_F(ProtoUnitTest, base_multiple_thread)
     const std::vector<int> expected_results(num_threads, 0);
 
     EXPECT_THAT(expected_results, ::testing::ContainerEq(results));
+}
+
+TEST(proto, reneg_disable_ignores_reneg_sec)
+{
+    for (const char *reneg_sec : {"reneg-sec 0\n", "reneg-sec 15\n"})
+    {
+        OptionList opt;
+        opt.parse_from_config(reneg_sec, nullptr);
+        opt.update_map();
+
+        ProtoContext::ProtoConfig config;
+        config.reneg_disable = true;
+        config.load(opt, ProtoContextCompressionOptions(), -1, false);
+        EXPECT_TRUE(config.renegotiate.is_infinite()) << reneg_sec;
+        EXPECT_TRUE(config.expire.is_infinite()) << reneg_sec;
+
+        ProtoContext::ProtoConfig stock;
+        stock.load(opt, ProtoContextCompressionOptions(), -1, false);
+        EXPECT_FALSE(stock.renegotiate.is_infinite()) << reneg_sec;
+    }
 }
 
 TEST(proto, iv_ciphers_aead)
@@ -2171,4 +2274,60 @@ TEST(proto, client_proto_check_cc_msg)
     ASSERT_TRUE(uf);
     EXPECT_EQ(uf->name, "Invalid chars in control message");
     EXPECT_EQ(uf->reason, "Control channel message with invalid characters not allowed to be send with post_cc_msg");
+}
+
+class CountingTerminateCallback : public openvpn::ClientProto::NotifyCallback
+{
+  public:
+    void client_proto_terminate() override
+    {
+        ++terminated;
+    }
+
+    int terminated = 0;
+};
+
+/**
+ * @brief End a fresh client session for reason and run its housekeeping
+ * @param reason Why the protocol session ended
+ * @param callback Told when the client session terminates
+ * @return The client session, for its fatal() and fatal_reason()
+ */
+static ClientProto::Session::Ptr client_session_ended_by(const Error::Type reason, CountingTerminateCallback &callback)
+{
+    static asio::io_context io_context;
+    ClientRandomAPI::Ptr rng_cli(new ClientRandomAPI());
+    Frame::Ptr frame(new Frame(Frame::Context(128, 378, 128, 0, 16, 0)));
+    static Time time;
+
+    ClientProto::Session::Config clisessconf{};
+    clisessconf.proto_context_config = create_client_proto_context(create_client_ssl_config(frame, rng_cli),
+                                                                   frame,
+                                                                   rng_cli,
+                                                                   MySessionStats::Ptr(new MySessionStats),
+                                                                   time);
+    clisessconf.cli_events = new EventQueueVector{};
+    ClientProto::Session::Ptr clisession = new ClientProto::Session{io_context, clisessconf, &callback};
+    clisession->invalidate_and_housekeep(reason);
+    return clisession;
+}
+
+// Ending the session because it may not renegotiate halts the client instead of reconnecting
+TEST(proto, client_halts_on_reneg_disabled)
+{
+    CountingTerminateCallback callback;
+    const ClientProto::Session::Ptr clisession = client_session_ended_by(Error::RENEG_DISABLED, callback);
+    EXPECT_EQ(clisession->fatal(), Error::CLIENT_HALT);
+    EXPECT_EQ(clisession->fatal_reason(), "RENEG_DISABLED");
+    EXPECT_EQ(callback.terminated, 1);
+}
+
+// Any other end of the session stays non-fatal, so the client still reconnects
+TEST(proto, client_reconnects_on_other_invalidation)
+{
+    CountingTerminateCallback callback;
+    const ClientProto::Session::Ptr clisession = client_session_ended_by(Error::KEEPALIVE_TIMEOUT, callback);
+    EXPECT_EQ(clisession->fatal(), Error::UNDEF);
+    EXPECT_TRUE(clisession->fatal_reason().empty());
+    EXPECT_EQ(callback.terminated, 1);
 }

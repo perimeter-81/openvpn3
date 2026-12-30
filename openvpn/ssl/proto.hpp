@@ -442,6 +442,7 @@ class ProtoContext : public logging::LoggingMixin<OPENVPN_DEBUG_PROTO,
         Time::Duration become_primary;   // KeyContext (that is ACTIVE) becomes primary at this time
         Time::Duration renegotiate;      // start SSL/TLS renegotiation at this time
         Time::Duration expire;           // KeyContext expires at this time
+        bool reneg_disable = false;      // never renegotiate: end the session where a renegotiation would start
         Time::Duration tls_timeout;      // Packet retransmit timeout on TLS control channel
 
         // keepalive parameters
@@ -1262,6 +1263,12 @@ class ProtoContext : public logging::LoggingMixin<OPENVPN_DEBUG_PROTO,
 
             if (type == LOAD_COMMON_SERVER)
                 renegotiate += handshake_window; // avoid renegotiation collision with client
+
+            if (reneg_disable)
+            {
+                renegotiate = Time::Duration::infinite();
+                expire = Time::Duration::infinite();
+            }
 
             // keepalive, ping, ping-restart
             {
@@ -2636,6 +2643,15 @@ class ProtoContext : public logging::LoggingMixin<OPENVPN_DEBUG_PROTO,
         // as per-key data limit or packet ID approaching wraparound.
         void schedule_key_limit_renegotiation()
         {
+            if (proto.config->reneg_disable)
+            {
+                if (!invalidated())
+                {
+                    OPENVPN_LOG("RENEG-DISABLED: key limit reached (packet ID wrap or data limit), ending session");
+                    proto.disconnect(Error::RENEG_DISABLED);
+                }
+                return;
+            }
             if (!key_limit_renegotiation_fired && state >= ACTIVE && !invalidated())
             {
                 OVPN_LOG_VERBOSE(proto.debug_prefix() << " SCHEDULE KEY LIMIT RENEGOTIATION");
@@ -4649,6 +4665,15 @@ class ProtoContext : public logging::LoggingMixin<OPENVPN_DEBUG_PROTO,
 
         if (KeyContext::validate(pkt.buffer(), *this, now_))
         {
+            if (config->reneg_disable)
+            {
+                if (!invalidated())
+                {
+                    OPENVPN_LOG("RENEG-DISABLED: server soft reset refused, ending session");
+                    disconnect(Error::RENEG_DISABLED);
+                }
+                return false;
+            }
             new_secondary_key(false);
             return true;
         }
