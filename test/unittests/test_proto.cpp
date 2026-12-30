@@ -2076,7 +2076,7 @@ TEST_F(ProtoUnitTest, base_multiple_thread)
 
 TEST(proto, reneg_disable_ignores_reneg_sec)
 {
-    for (const char *reneg_sec : {"reneg-sec 0\n", "reneg-sec 15\n"})
+    for (const char *reneg_sec : {"dev tun\nreneg-sec 0\n", "dev tun\nreneg-sec 15\n"})
     {
         OptionList opt;
         opt.parse_from_config(reneg_sec, nullptr);
